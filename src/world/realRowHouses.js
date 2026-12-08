@@ -294,6 +294,13 @@ export class RealRowHouses {
         cells.push(key);
       }
     }
+    // The whole footprint outline, party-wall corners included, must stay off every carriageway
+    // (its own street too), so the collider never reaches past the facade into the road
+    for (const u of [0, width / 2, width]) {
+      for (const d of [0, depth / 2, depth]) {
+        if (this.net.roadAt(ax + tx * u + ox * d, az + tz * u + oz * d, null, 0.3)) return null;
+      }
+    }
     // Lots are a few metres wide, so the corners and centre are enough to stay off water and sand
     for (const [u, d] of [[0, 0], [width, 0], [0, depth], [width, depth], [width / 2, depth / 2]]) {
       const surface = this.map.getSurfaceType(ax + tx * u + ox * d, az + tz * u + oz * d);

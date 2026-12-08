@@ -362,6 +362,7 @@ export class VietnamStreetscape {
     this._buildAnimatedPedestrians();
     mapBuilder.onRoadNetwork((net) => {
       this.furniture = new RealStreetFurniture(this, net);
+      this._buildDirectionBoards(net);
       this._adoptSidewalkPaths(net.walkRuns);
     });
   }
@@ -861,6 +862,50 @@ export class VietnamStreetscape {
     }
   }
 
+  /** Blue direction boards: built once the street data is in, so the post can stand on the sidewalk. */
+  _buildDirectionBoards(net) {
+    const { dirBoards, steelMat } = this._dirBoards;
+    for (const b of dirBoards) {
+      // The post stands behind the kerb; the panel hangs over the carriageway on a gantry arm
+      let px = b.x;
+      let pz = b.z;
+      let reach = 0;
+      if (net?.roadAt(px, pz)) {
+        for (const side of [1, -1]) {
+          let d = 0.5;
+          while (d < 16 && net.roadAt(b.x, b.z + side * d)) d += 0.5;
+          if (d < 16 && (reach === 0 || d < Math.abs(reach))) reach = side * (d + 0.9);
+        }
+        pz = b.z + reach;
+      }
+      const g = new THREE.Group();
+      g.position.set(px, 0, pz);
+      g.rotation.y = b.yaw;
+      // Board local X runs along world Z for these yaws; the arm points back towards the road
+      const armDir = Math.sign(Math.sin(b.yaw)) * Math.sign(reach || 1) * -1;
+      const armLen = Math.min(6.5, Math.abs(reach) * 0.5 + 2.6);
+
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.16, 6.6, 10), steelMat);
+      post.position.set(0, 3.3, 0);
+      const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, armLen, 8), steelMat);
+      arm.rotation.z = Math.PI / 2;
+      arm.position.set((armDir * armLen) / 2, 6.3, 0);
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.12, 10), steelMat);
+      base.position.y = 0.22;
+      const panel = new THREE.Mesh(
+        new THREE.PlaneGeometry(4.4, 1.65),
+        new THREE.MeshBasicMaterial({
+          map: createBlueDirectionBoardTexture(b.l1, b.l2),
+          side: THREE.DoubleSide,
+        })
+      );
+      panel.position.set(armDir * (armLen - 2.2), 5.6, 0.1);
+      g.add(post, arm, base, panel);
+      this.group.add(g);
+      this.map.extraPosts.push([px, pz]);
+    }
+  }
+
   _buildHighwayDirectionSignsAndCrosswalks() {
     const steelMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.72, roughness: 0.32 });
     const stripeMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
@@ -907,27 +952,7 @@ export class VietnamStreetscape {
       },
     ];
 
-    for (const b of dirBoards) {
-      const g = new THREE.Group();
-      g.position.set(b.x, 0, b.z);
-      g.rotation.y = b.yaw;
-
-      for (const px of [-1.7, 1.7]) {
-        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, 4.4, 8), steelMat);
-        post.position.set(px, 2.2, 0);
-        g.add(post);
-      }
-      const panel = new THREE.Mesh(
-        new THREE.PlaneGeometry(4.4, 1.65),
-        new THREE.MeshBasicMaterial({
-          map: createBlueDirectionBoardTexture(b.l1, b.l2),
-          side: THREE.DoubleSide,
-        })
-      );
-      panel.position.set(0, 3.6, 0.09);
-      g.add(panel);
-      this.group.add(g);
-    }
+    this._dirBoards = { dirBoards, steelMat };
 
     const milestoneBodyMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.75 });
     const milestoneCapMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.55 });
@@ -1064,6 +1089,9 @@ export class VietnamStreetscape {
         armR.position.set(0, 1.30, 0.18);
 
         fallbackBody.add(legL, legR, armL, armR);
+        // Stand-in parts stay hidden: a walker is shown only once its rigged model is attached
+        fallbackBody.visible = false;
+        root.visible = false;
         root.add(fallbackBody);
         this.scene.add(root);
 
@@ -1138,14 +1166,23 @@ export class VietnamStreetscape {
           orient.scale.setScalar(humanHeight / tpl.height);
           orient.add(clonedChar);
 
-          if (ped.wearsNonLa) {
-            const nonLa = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.14, 14), nonLaMat);
-            nonLa.position.set(0, humanHeight + 0.03, 0);
-            ped.root.add(nonLa);
-          }
-
           ped.root.add(orient);
           ped.fallbackBody.visible = false;
+          ped.ready = true;
+
+          if (ped.wearsNonLa) {
+            // Worn on the head bone so the hat follows the walk cycle instead of hovering
+            const head = clonedChar.getObjectByName('Bip01_Head');
+            if (head) {
+              ped.root.updateMatrixWorld(true);
+              const nonLa = new THREE.Mesh(new THREE.ConeGeometry(0.25, 0.13, 14), nonLaMat);
+              const crown = head.getWorldPosition(new THREE.Vector3());
+              nonLa.position.set(crown.x, ped.root.position.y + humanHeight - 0.02, crown.z);
+              this.scene.add(nonLa);
+              nonLa.updateMatrixWorld(true);
+              head.attach(nonLa);
+            }
+          }
 
           const mixer = new THREE.AnimationMixer(clonedChar);
           const action = mixer.clipAction(tpl.clip);
@@ -1198,15 +1235,59 @@ export class VietnamStreetscape {
       ped.root.visible = false;
       return;
     }
-    const path = nearby[Math.floor(Math.random() * nearby.length)];
-    ped.x0 = path.x0;
-    ped.z0 = path.z0;
-    ped.x1 = path.x1;
-    ped.z1 = path.z1;
-    ped.segLen = path.len;
-    ped.t = Math.random();
-    ped.yOffset = 0.16;
-    ped.parked = false;
+    const col = this.map.streetColliders;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const path = nearby[Math.floor(Math.random() * nearby.length)];
+      if (path.clear === undefined) this._clearWalkway(path, col);
+      if (!path.clear) continue;
+      const t = Math.random();
+      const x = path.x0 + (path.x1 - path.x0) * t;
+      const z = path.z0 + (path.z1 - path.z0) * t;
+      // Keep walkers apart so they never stand inside one another
+      const crowded = this.pedestrians.some(
+        (other) =>
+          other !== ped && !other.parked && Math.hypot(other.root.position.x - x, other.root.position.z - z) < 2.2
+      );
+      if (crowded) continue;
+      ped.x0 = path.x0;
+      ped.z0 = path.z0;
+      ped.x1 = path.x1;
+      ped.z1 = path.z1;
+      ped.segLen = path.len;
+      ped.t = t;
+      ped.yOffset = 0.16;
+      ped.parked = false;
+      ped.root.position.set(x, 0, z);
+      return;
+    }
+    ped.parked = true;
+    ped.root.visible = false;
+  }
+
+  /**
+   * Shifts a sidewalk path sideways until a 0.9 m wide walker lane along it misses every house,
+   * trunk, pole and sign post; marks the path unusable when no such lane exists.
+   */
+  _clearWalkway(path, col) {
+    path.clear = true;
+    if (!col) return;
+    const nx = -(path.z1 - path.z0) / path.len;
+    const nz = (path.x1 - path.x0) / path.len;
+    const steps = Math.ceil(path.len / 0.8);
+    for (const shift of [0, 0.4, -0.4, 0.8, -0.8]) {
+      let free = true;
+      for (let k = 0; free && k <= steps; k++) {
+        const u = k / steps;
+        free = !col.wallHit(path.x0 + (path.x1 - path.x0) * u + nx * shift, path.z0 + (path.z1 - path.z0) * u + nz * shift, 0.45);
+      }
+      if (!free) continue;
+      path.x0 += nx * shift;
+      path.z0 += nz * shift;
+      path.x1 += nx * shift;
+      path.z1 += nz * shift;
+      return;
+    }
+    path.clear = false;
   }
 
   update(dt, elapsed, atmosphere, playerPos = null) {
@@ -1288,7 +1369,16 @@ export class VietnamStreetscape {
         }
         if (ped.parked) continue;
       }
-      ped.t += (ped.dir * ped.speed * dt) / ped.segLen;
+      if (!ped.ready || !this.pedPaths) continue;
+      // Nobody walks through the person in front: queue behind a slower walker on the same path
+      let pace = ped.speed;
+      for (const other of this.pedestrians) {
+        if (other === ped || other.parked || !other.ready || other.dir !== ped.dir) continue;
+        if (other.x0 !== ped.x0 || other.z0 !== ped.z0 || other.x1 !== ped.x1 || other.z1 !== ped.z1) continue;
+        const gap = (other.t - ped.t) * ped.dir * ped.segLen;
+        if (gap > 0 && gap < 1.4) pace = Math.min(pace, other.speed * (gap < 0.9 ? 0.5 : 1));
+      }
+      ped.t += (ped.dir * pace * dt) / ped.segLen;
       if (ped.t > 1) {
         ped.t = 1;
         ped.dir = -1;
@@ -1297,8 +1387,10 @@ export class VietnamStreetscape {
         ped.dir = 1;
       }
 
-      const px = ped.x0 + (ped.x1 - ped.x0) * ped.t;
-      const pz = ped.z0 + (ped.z1 - ped.z0) * ped.t;
+      // Walkers keep right, so the two directions on one sidewalk pass side by side
+      const lane = ped.pooled ? (0.38 * ped.dir) / ped.segLen : 0;
+      const px = ped.x0 + (ped.x1 - ped.x0) * ped.t - (ped.z1 - ped.z0) * lane;
+      const pz = ped.z0 + (ped.z1 - ped.z0) * ped.t + (ped.x1 - ped.x0) * lane;
 
       if (playerPos && Math.hypot(px - playerPos.x, pz - playerPos.z) > 380) {
         ped.root.visible = false;

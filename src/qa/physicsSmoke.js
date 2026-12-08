@@ -1,0 +1,380 @@
+import { QA_SPOTS } from './qaOverlay.js';
+
+const DT = 1 / 60;
+const IDLE = { throttle: 0, steer: 0, handbrake: false, nitro: false };
+const GAS = { ...IDLE, throttle: 1 };
+
+/**
+ * Headless physics smoke test: drives the real game loop (no rendering) through kerb and median
+ * climbs, a sign hit, a house hit, an AI bump, AI stuck recovery and a soak over the five QA
+ * spots, checking invariants on every step. Returns { pass, steps, results, log }.
+ */
+export async function runPhysicsSmoke(game, { onLog = () => {}, only = null } = {}) {
+  // `only`: section names to run, e.g. ['sign']; the verdict then covers just those
+  const want = (k) => !only || only.includes(k);
+  const { playerCar, trafficSystem: ts, mapBuilder: map, streetscape, simulate, teleportPlayer } = game;
+  const body = playerCar.chassisBody;
+  const col = map.streetColliders;
+  const net = map.roadNetwork;
+  const signs = streetscape.signField;
+  const log = [];
+  const results = [];
+  const say = (line) => {
+    log.push(line);
+    onLog(line);
+  };
+
+  let steps = 0;
+  const totals = { nan: 0, fellThrough: 0, aiInWall: 0, spawnOverlap: 0, spawnInObstacle: 0, pedSpawnOverlap: 0, pedSpawnInObstacle: 0, aiSpawns: 0, pedSpawns: 0 };
+  const finite = (b) =>
+    Number.isFinite(b.position.x + b.position.y + b.position.z + b.velocity.x + b.velocity.y + b.velocity.z) &&
+    Number.isFinite(b.quaternion.x + b.quaternion.y + b.quaternion.z + b.quaternion.w);
+  const ground = (b) => map.getElevationAt(b.position.x, b.position.z);
+  const upY = (b) => 1 - 2 * (b.quaternion.x * b.quaternion.x + b.quaternion.z * b.quaternion.z);
+  const speed = (b) => Math.hypot(b.velocity.x, b.velocity.z);
+
+  // Every spawn/recycle is checked the moment it happens
+  const respawn = ts._respawn.bind(ts);
+  ts._respawn = (u, playerPos, maxDist) => {
+    const ok = respawn(u, playerPos, maxDist);
+    if (ok) {
+      totals.aiSpawns++;
+      const p = u.body.position;
+      if (col.wallHit(p.x, p.z, u.kind === 'moto' ? 0.6 : 1.2)) totals.spawnInObstacle++;
+      const clash = [...ts.trafficPool, ...ts.policePool].some(
+        (o) => o !== u && o.active && Math.hypot(o.body.position.x - p.x, o.body.position.z - p.z) < 6
+      );
+      if (clash) totals.spawnOverlap++;
+    }
+    return ok;
+  };
+  const relocate = streetscape._relocatePedestrian.bind(streetscape);
+  streetscape._relocatePedestrian = (ped, nearby) => {
+    relocate(ped, nearby);
+    if (ped.parked) return;
+    totals.pedSpawns++;
+    const p = ped.root.position;
+    if (col.wallHit(p.x, p.z, 0.25)) totals.pedSpawnInObstacle++;
+    const clash = streetscape.pedestrians.some(
+      (o) => o !== ped && !o.parked && Math.hypot(o.root.position.x - p.x, o.root.position.z - p.z) < 1.0
+    );
+    if (clash) totals.pedSpawnOverlap++;
+  };
+
+  /** Runs `n` game ticks; `each` may return true to stop early. Tracks the player's extremes. */
+  const run = (n, input, each) => {
+    const m = { maxVy: 0, maxLift: 0, minUp: 1, steps: 0 };
+    for (let i = 0; i < n; i++) {
+      simulate(DT, typeof input === 'function' ? input(i) : input);
+      steps++;
+      m.steps++;
+      if (!finite(body)) totals.nan++;
+      else {
+        m.maxVy = Math.max(m.maxVy, body.velocity.y);
+        m.maxLift = Math.max(m.maxLift, body.position.y - ground(body));
+        m.minUp = Math.min(m.minUp, upY(body));
+        if (body.position.y < ground(body) - 1.0) totals.fellThrough++;
+      }
+      for (const u of ts.trafficPool) {
+        if (!u.active) continue;
+        if (!finite(u.body)) {
+          totals.nan++;
+          continue;
+        }
+        const d = Math.hypot(u.body.position.x - body.position.x, u.body.position.z - body.position.z);
+        if (d < 70 && u.knockedTimer <= 0 && col.wallHit(u.body.position.x, u.body.position.z, 0)) totals.aiInWall++;
+      }
+      if (each && each(i, m)) break;
+    }
+    return m;
+  };
+  const record = (name, pass, detail) => {
+    results.push({ name, pass, detail });
+    say(`${pass ? 'PASS' : 'FAIL'}  ${name}  ${detail}`);
+  };
+  const place = (x, z, yaw, v = 0) => {
+    ts.heatPoints = 0;
+    ts.clearWanted(false); // earlier crashes must not bring a police chase into the next scenario
+    teleportPlayer(x, z, yaw);
+    run(20, { ...IDLE, handbrake: true }); // settle on the suspension
+    body.velocity.set(Math.cos(yaw) * v, 0, -Math.sin(yaw) * v);
+  };
+  const spot = (i) => QA_SPOTS[i - 1];
+  const nearest = (items, x, z, ok = () => true) => {
+    let best = null;
+    let bestD = Infinity;
+    for (const it of items) {
+      const d = Math.hypot((it.x ?? it[0]) - x, (it.z ?? it[1]) - z);
+      if (d < bestD && ok(it)) {
+        bestD = d;
+        best = it;
+      }
+    }
+    return best;
+  };
+
+  say(`Physics smoke test, dt=1/60, ${ts.trafficPool.filter((u) => u.active).length} AI vehicles, ${signs.signs.length} signs, ${col.walls.length / 6} solid footprints`);
+
+  // 1+2. Diagonal climb over a kerb (16 cm) and over a median (22 cm)
+  const climb = (name, around, halfHeight) => {
+    const slab = nearest(
+      net.slabs,
+      around.x,
+      around.z,
+      (s) => !s[6] && Math.abs(s[4] - halfHeight) < 0.005 && s[3] > 4 && s[5] > 0.3
+    );
+    if (!slab) return record(name, false, 'no slab found');
+    const [sx, sz, yaw, , , hz] = slab;
+    const ax = Math.cos(yaw);
+    const az = -Math.sin(yaw);
+    // Start on the carriageway side, 35° off the kerb line
+    let side = 1;
+    if (!net.roadAt(sx - az * (hz + 4), sz + ax * (hz + 4))) side = -1;
+    const nx = -az * side;
+    const nz = ax * side;
+    const startX = sx + nx * (hz + 4.5) - ax * 6;
+    const startZ = sz + nz * (hz + 4.5) - az * 6;
+    const heading = Math.atan2(-(sz - startZ), sx - startX);
+    place(startX, startZ, heading, 8);
+    let mounted = false;
+    const m = run(150, GAS, () => {
+      const off = (body.position.x - sx) * nx + (body.position.z - sz) * nz;
+      if (off < hz - 0.2) mounted = true;
+      return false;
+    });
+    const pass = mounted && m.maxVy < 4.5 && m.maxLift < 1.3 && m.minUp > 0.8;
+    record(name, pass, `mounted=${mounted} maxVy=${m.maxVy.toFixed(2)} m/s maxLift=${m.maxLift.toFixed(2)} m minUp=${m.minUp.toFixed(2)} at ${sx.toFixed(0)},${sz.toFixed(0)}`);
+  };
+  if (want('kerb')) climb('kerb climb (diagonal)', spot(1), 0.08);
+  if (want('median')) climb('median climb (diagonal)', spot(4), 0.11);
+
+  // 3. Sign hit at 45 km/h: sign falls, car keeps 80–92 % of its speed
+  if (want('sign')) {
+    let done = false;
+    for (const base of [spot(3), spot(1), spot(5)]) {
+      const candidates = signs.signs
+        .filter((s) => !s.down && Math.hypot(s.x - base.x, s.z - base.z) < 400)
+        .sort((a, b) => Math.hypot(a.x - base.x, a.z - base.z) - Math.hypot(b.x - base.x, b.z - base.z));
+      for (const sign of candidates.slice(0, 12)) {
+        let start = null;
+        for (let k = 0; k < 16 && !start; k++) {
+          const a = (k / 16) * Math.PI * 2;
+          let clear = true;
+          for (let d = 2.4; clear && d <= 16; d += 1) clear = !col.wallHit(sign.x + Math.cos(a) * d, sign.z + Math.sin(a) * d, 1.4);
+          // Signs behind a guardrail cannot be reached
+          clear = clear && !col.wallHit(sign.x + Math.cos(a) * 1.1, sign.z + Math.sin(a) * 1.1, 0.9);
+          // Run-up on the carriageway, not on a verge behind a guardrail
+          if (clear && net.roadAt(sign.x + Math.cos(a) * 13, sign.z + Math.sin(a) * 13) && net.roadAt(sign.x + Math.cos(a) * 6, sign.z + Math.sin(a) * 6)) {
+            start = [sign.x + Math.cos(a) * 13, sign.z + Math.sin(a) * 13];
+          }
+        }
+        if (!start) continue;
+        // A parked cruiser or passing scooter in the run-up would be hit instead of the sign
+        const busy = [...ts.trafficPool, ...ts.policePool].some(
+          (u) => u.active && Math.hypot(u.body.position.x - sign.x, u.body.position.z - sign.z) < 45
+        );
+        if (busy) continue;
+        const yaw = Math.atan2(-(sign.z - start[1]), sign.x - start[0]);
+        const hits = new Set();
+        const onHit = (e) => hits.add(`${e.body.shapes[0]?.constructor.name}:g${e.body.collisionFilterGroup}:m${e.body.mass}@${e.body.position.x.toFixed(1)},${e.body.position.y.toFixed(1)},${e.body.position.z.toFixed(1)} py${body.position.y.toFixed(2)}`);
+        body.addEventListener('collide', onHit);
+        place(start[0], start[1], yaw, 12.5);
+        let before = 0;
+        let after = 0;
+        let closest = Infinity;
+        say(`  sign ${sign.x.toFixed(1)},${sign.z.toFixed(1)} start ${start[0].toFixed(1)},${start[1].toFixed(1)}`);
+        const path = [];
+        run(120, GAS, (i) => {
+          if (i % 8 === 0) path.push(`${i}:${body.position.x.toFixed(1)},${body.position.y.toFixed(2)},${body.position.z.toFixed(1)} v${(speed(body) * 3.6).toFixed(0)} n${signs.nearCount}`);
+          closest = Math.min(closest, Math.hypot(body.position.x - sign.x, body.position.z - sign.z));
+          if (!sign.down) before = speed(body);
+          else if (!after) after = speed(body);
+          return sign.down && after > 0;
+        });
+        const post = run(12, IDLE);
+        body.removeEventListener('collide', onHit);
+        if (!sign.down) say(`  hit: ${[...hits].join(' | ')}\n  path: ${path.join('  ')}`);
+        const kept = before ? after / before : 0;
+        const pass = sign.down && kept > 0.8 && kept < 0.93 && post.minUp > 0.8;
+        record('sign hit at speed', pass, `down=${sign.down} speed ${(before * 3.6).toFixed(1)} -> ${(after * 3.6).toFixed(1)} km/h (kept ${(kept * 100).toFixed(0)} %) closest=${closest.toFixed(2)} m y=${body.position.y.toFixed(2)} signsNear=${signs.nearCount} signsDown=${signs.downCount}`);
+
+        // Same sign type at 9 km/h: the post holds and the car does not pass through it
+        const other = candidates.find((s) => !s.down && s !== sign);
+        if (other) {
+          let from = null;
+          for (let k = 0; k < 16 && !from; k++) {
+            const a = (k / 16) * Math.PI * 2;
+            let clear = true;
+            for (let d = 2.4; clear && d <= 9; d += 1) clear = !col.wallHit(other.x + Math.cos(a) * d, other.z + Math.sin(a) * d, 1.4);
+            if (clear) from = [other.x + Math.cos(a) * 6, other.z + Math.sin(a) * 6, a];
+          }
+          if (from) {
+            const yaw2 = Math.atan2(-(other.z - from[1]), other.x - from[0]);
+            place(from[0], from[1], yaw2, 2.5);
+            run(200, (i) => (speed(body) < 2.5 && i < 150 ? { ...IDLE, throttle: 0.4 } : IDLE));
+            const passed = (body.position.x - other.x) * Math.cos(from[2]) + (body.position.z - other.z) * Math.sin(from[2]) < -1;
+            record('sign touched slowly', !other.down && !passed, `down=${other.down} drovePast=${passed}`);
+          }
+        }
+        done = true;
+        break;
+      }
+      if (done) break;
+    }
+    if (!done) record('sign hit at speed', false, 'no reachable sign found');
+  }
+
+  // 4. Row house hit at 50 km/h: stopped at the facade, never inside the footprint
+  if (want('house')) {
+    const base = spot(1);
+    const lot = nearest(
+      map.rowHouses.lots.map((l) => ({ ...l, x: l.ax + l.tx * l.w * 0.5, z: l.az + l.tz * l.w * 0.5 })),
+      base.x,
+      base.z,
+      (l) => {
+        for (let d = 3; d <= 11; d += 1) if (col.wallHit(l.x - l.ox * d, l.z - l.oz * d, 1.3)) return false;
+        return true;
+      }
+    );
+    const yaw = Math.atan2(-lot.oz, lot.ox);
+    place(lot.x - lot.ox * 10, lot.z - lot.oz * 10, yaw, 14);
+    let inside = 0;
+    let deepest = -Infinity;
+    const m = run(200, (i) => (i < 60 ? GAS : IDLE), () => {
+      const depth = (body.position.x - lot.x) * lot.ox + (body.position.z - lot.z) * lot.oz;
+      deepest = Math.max(deepest, depth);
+      if (col.wallHit(body.position.x, body.position.z, 0)) inside++;
+      return false;
+    });
+    const pass = inside === 0 && deepest < 0 && speed(body) < 2 && m.maxLift < 2.2;
+    record('row house hit', pass, `centreInsideSteps=${inside} closestToFacade=${(-deepest).toFixed(2)} m endSpeed=${(speed(body) * 3.6).toFixed(1)} km/h maxLift=${m.maxLift.toFixed(2)} m`);
+  }
+
+  // 5. Light bump into the back of an AI car: nobody is launched
+  if (want('bump')) {
+    const s = spot(5);
+    const yaw = (s.yawDeg * Math.PI) / 180;
+    place(s.x, s.z, yaw, 0);
+    const unit = nearest(ts.trafficPool.map((u) => ({ u, x: u.body.position.x, z: u.body.position.z })), s.x, s.z, (it) => it.u.active && it.u.kind === 'car').u;
+    const ux = s.x + Math.cos(yaw) * 9;
+    const uz = s.z - Math.sin(yaw) * 9;
+    unit.body.position.set(ux, map.getElevationAt(ux, uz) + 0.06, uz);
+    unit.body.velocity.set(0, 0, 0);
+    // Nose to nose on a route that leads past the player: the AI car brakes and waits, the
+    // player rolls into it at ~25 km/h
+    const saved = { loopIdx: unit.loopIdx, dir: unit.dir };
+    ts.routes[98] = { 1: [[ux, uz], [s.x - Math.cos(yaw) * 80, s.z + Math.sin(yaw) * 80], [s.x - Math.cos(yaw) * 160, s.z + Math.sin(yaw) * 160]] };
+    ts.routes[98][-1] = ts.routes[98][1];
+    Object.assign(unit, { loopIdx: 98, dir: 1, prevWpIdx: 0, wpIdx: 1, yaw: yaw + Math.PI, currentSpeed: 0, knockedTimer: 0 });
+    body.velocity.set(Math.cos(yaw) * 7, 0, -Math.sin(yaw) * 7);
+    let unitLift = 0;
+    let touched = false;
+    const m = run(240, (i) => (i < 50 ? { ...IDLE, throttle: 0.6 } : IDLE), () => {
+      unitLift = Math.max(unitLift, unit.body.position.y - map.getElevationAt(unit.body.position.x, unit.body.position.z));
+      if (unit.knockedTimer > 0) touched = true;
+      return false;
+    });
+    if (unit.loopIdx === 98) {
+      Object.assign(unit, saved);
+      if (!ts._respawn(unit, body.position)) ts._respawn(unit, body.position, Infinity);
+    }
+    delete ts.routes[98];
+    const pass = touched && m.maxVy < 3.5 && m.maxLift < 1.3 && m.minUp > 0.85 && unitLift < 1.2;
+    record('light AI bump', pass, `contact=${touched} playerMaxVy=${m.maxVy.toFixed(2)} m/s playerMaxLift=${m.maxLift.toFixed(2)} m minUp=${m.minUp.toFixed(2)} aiMaxLift=${unitLift.toFixed(2)} m`);
+  }
+
+  // 6+7. An AI vehicle whose route runs into a house: brakes instead of driving through,
+  // then reverses out (near the player) or is respawned out of sight (far from the player)
+  const stuck = (name, playerDist, want) => {
+    const base = spot(1);
+    const lot = nearest(
+      map.rowHouses.lots.map((l) => ({ ...l, x: l.ax + l.tx * l.w * 0.5, z: l.az + l.tz * l.w * 0.5 })),
+      base.x,
+      base.z,
+      (l) => {
+        for (let d = 2; d <= 8; d += 1) if (col.wallHit(l.x - l.ox * d, l.z - l.oz * d, 1.3)) return false;
+        // Middle of an unbroken terrace, so there is no alley to steer into
+        for (let side = -20; side <= 20; side += 4) {
+          if (!col.wallHit(l.x + l.tx * side + l.ox * 3, l.z + l.tz * side + l.oz * 3, 0)) return false;
+        }
+        return net.roadAt(l.x - l.ox * 6, l.z - l.oz * 6) !== null;
+      }
+    );
+    // Player parks down the street, out of the way
+    const px = lot.x - lot.ox * 6 + lot.tx * playerDist;
+    const pz = lot.z - lot.oz * 6 + lot.tz * playerDist;
+    place(px, pz, Math.atan2(-lot.tz, lot.tx), 0);
+    const unit = ts.trafficPool.find((u) => u.active && u.kind === 'car' && u.knockedTimer <= 0);
+    const saved = { loopIdx: unit.loopIdx, dir: unit.dir };
+    // Temporary route straight through the house
+    ts.routes[99] = {
+      1: [[lot.x - lot.ox * 30, lot.z - lot.oz * 30], [lot.x + lot.ox * 40, lot.z + lot.oz * 40], [lot.x + lot.ox * 80, lot.z + lot.oz * 80]],
+    };
+    ts.routes[99][-1] = ts.routes[99][1];
+    Object.assign(unit, { loopIdx: 99, dir: 1, prevWpIdx: 0, wpIdx: 1, displaced: true, stuckTimer: 0, stuckCount: 0, reverseTimer: 0 });
+    unit.yaw = Math.atan2(-lot.oz, lot.ox);
+    const ux = lot.x - lot.ox * 7;
+    const uz = lot.z - lot.oz * 7;
+    unit.body.position.set(ux, map.getElevationAt(ux, uz) + 0.06, uz);
+    unit.body.velocity.set(0, 0, 0);
+    unit.currentSpeed = 6;
+    // Dead end: virtual walls 3 m either side of the unit, so it cannot steer round the house
+    const realHit = col.wallHit.bind(col);
+    col.wallHit = (x, z, r = 0) => {
+      const depth = (x - lot.x) * lot.ox + (z - lot.z) * lot.oz;
+      const across = Math.abs((x - lot.x) * lot.tx + (z - lot.z) * lot.tz);
+      return (depth > -16 && depth < 0 && across + r > 3 && across - r < 4) || realHit(x, z, r);
+    };
+    const before = { ...ts.stats };
+    let inWall = 0;
+    let deepest = -Infinity;
+    const trace = [];
+    run(420, { ...IDLE, handbrake: true }, (i) => {
+      if (unit.loopIdx !== 99) return true; // respawned onto a real route
+      unit.displaced = true;
+      const p = unit.body.position;
+      if (i % 40 === 0) trace.push(`${i}:${((p.x - lot.x) * lot.ox + (p.z - lot.z) * lot.oz).toFixed(1)}/${((p.x - lot.x) * lot.tx + (p.z - lot.z) * lot.tz).toFixed(1)} v${unit.currentSpeed.toFixed(1)} st${(unit.stuckTimer || 0).toFixed(1)} dP${Math.hypot(p.x - body.position.x, p.z - body.position.z).toFixed(0)} n${unit.stuckCount} ${ts._lookAhead(unit, body.position)}`);
+      deepest = Math.max(deepest, (p.x - lot.x) * lot.ox + (p.z - lot.z) * lot.oz);
+      if (realHit(p.x, p.z, 0)) inWall++;
+      return ts.stats[want] > before[want];
+    });
+    col.wallHit = realHit;
+    const recovered = ts.stats[want] - before[want];
+    if (unit.loopIdx === 99) {
+      Object.assign(unit, saved, { displaced: false });
+      if (!ts._respawn(unit, body.position)) ts._respawn(unit, body.position, Infinity);
+    }
+    delete ts.routes[99];
+    const pass = recovered > 0 && inWall === 0 && deepest < 0;
+    if (!pass) say(`  trace (step:depth/side speed stuckTimer lookAhead) ${trace.join('  ')}`);
+    record(name, pass, `${want}=+${recovered} stepsInsideHouse=${inWall} closestToFacade=${(-deepest).toFixed(2)} m playerDist=${playerDist} m`);
+  };
+  if (want('reverse')) stuck('AI blocked by house: brake + reverse', 30, 'stuckReversals');
+  if (want('respawn')) stuck('AI blocked by house: respawn out of sight', 66, 'stuckRespawns');
+
+  // 8. Soak: stand, then drive, at each of the five QA spots while traffic and walkers recycle
+  for (let i = 1; want('soak') && i <= 5; i++) {
+    const s = spot(i);
+    place(s.x, s.z, (s.yawDeg * Math.PI) / 180, 0);
+    const m = run(220, (k) => (k > 60 && k < 150 ? GAS : IDLE));
+    record(`soak spot ${i} (${s.name})`, m.maxVy < 5 && m.maxLift < 1.6 && m.minUp > 0.7, `maxVy=${m.maxVy.toFixed(2)} maxLift=${m.maxLift.toFixed(2)} minUp=${m.minUp.toFixed(2)} AI≤70m=${ts.trafficPool.filter((u) => u.active && Math.hypot(u.body.position.x - body.position.x, u.body.position.z - body.position.z) < 70).length}`);
+  }
+
+  record('no NaN in any body', totals.nan === 0, `count=${totals.nan}`);
+  record('nothing fell through the ground', totals.fellThrough === 0, `count=${totals.fellThrough}`);
+  record('AI never inside a house/tree/pole near the player', totals.aiInWall === 0, `unit-steps=${totals.aiInWall}`);
+  record('AI spawn overlap', totals.spawnOverlap === 0, `${totals.spawnOverlap} of ${totals.aiSpawns} spawns`);
+  record('AI spawn inside obstacle', totals.spawnInObstacle === 0, `${totals.spawnInObstacle} of ${totals.aiSpawns} spawns`);
+  record('pedestrian spawn overlap', totals.pedSpawnOverlap === 0, `${totals.pedSpawnOverlap} of ${totals.pedSpawns} spawns`);
+  record('pedestrian spawn inside obstacle', totals.pedSpawnInObstacle === 0, `${totals.pedSpawnInObstacle} of ${totals.pedSpawns} spawns`);
+
+  ts._respawn = respawn;
+  streetscape._relocatePedestrian = relocate;
+  const s5 = spot(5);
+  teleportPlayer(s5.x, s5.z, (s5.yawDeg * Math.PI) / 180);
+
+  const pass = results.every((r) => r.pass);
+  say(`${pass ? 'PASS' : 'FAIL'}: ${results.filter((r) => r.pass).length}/${results.length} checks, ${steps} physics steps`);
+  say(`AI stats: ${JSON.stringify(ts.stats)}`);
+  return { pass, steps, results, totals, log };
+}

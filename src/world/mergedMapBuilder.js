@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { assetUrl } from '../assetBase.js';
 import { RealRoadNetwork, SYNTHETIC_ROADS } from './realRoadNetwork.js';
 import { RealRowHouses } from './realRowHouses.js';
 import { ProximityColliders } from './proximityColliders.js';
@@ -444,6 +445,7 @@ export class MergedMapBuilder {
     this.satelliteReady = false;
     this.gisData = null;
     this.roadNetwork = null;
+    this.extraPosts = []; // [x, z] of large sign posts added by the streetscape
     this._roadNetworkListeners = [];
 
     this.hemiLight = null;
@@ -487,7 +489,8 @@ export class MergedMapBuilder {
     const col = new ProximityColliders(this.world, this.groundMaterial);
     const net = this.roadNetwork;
     for (const [x, z, yaw, hx, hy, hz, isWall] of net.slabs) {
-      col.add(x, z, yaw, hx, hy, hz, isWall ? COLLISION_GROUPS.WALL : COLLISION_GROUPS.GROUND);
+      // Kerbs and medians get chamfered edges so a car climbing at an angle is not kicked up
+      col.add(x, z, yaw, hx, hy, hz, isWall ? COLLISION_GROUPS.WALL : COLLISION_GROUPS.GROUND, 0, isWall ? 0 : 0.14);
     }
     for (const lot of this.rowHouses.lots) {
       const x = lot.ax + lot.tx * lot.w * 0.5 + lot.ox * lot.d * 0.5;
@@ -497,10 +500,12 @@ export class MergedMapBuilder {
     const TRUNK = { street: 0.2, small: 0.12, median: 0.09 };
     for (const t of net.treeSpots) col.add(t.x, t.z, 0, TRUNK[t.kind], 1.6, TRUNK[t.kind], COLLISION_GROUPS.WALL);
     for (const l of net.lampSpots) col.add(l.x, l.z, 0, 0.1, 3, 0.1, COLLISION_GROUPS.WALL);
+    for (const [x, z] of this.extraPosts) col.add(x, z, 0, 0.16, 3.3, 0.16, COLLISION_GROUPS.WALL);
     for (const run of net.poleRuns) {
       for (const [x, z] of run) col.add(x, z, 0, 0.16, 4, 0.16, COLLISION_GROUPS.WALL);
     }
-    for (const sg of net.signSpots) col.add(sg.x, sg.z, 0, 0.05, 1.3, 0.05, COLLISION_GROUPS.WALL);
+    // Sign posts are not rigid bodies: SignField knocks them over when the player drives into one
+    for (const sg of net.signSpots) col.addFootprint(sg.x, sg.z, 0.08);
     this.streetColliders = col;
   }
 
@@ -531,7 +536,8 @@ export class MergedMapBuilder {
     this.sunLight.shadow.mapSize.set(2048, 2048);
     this.sunLight.shadow.camera.near = 20;
     this.sunLight.shadow.camera.far = 850;
-    const d = 280;
+    // The light follows the player, so a tight frustum keeps ~9 cm shadow texels around the car
+    const d = 95;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
@@ -705,7 +711,7 @@ export class MergedMapBuilder {
 
   async _loadSatelliteMosaic() {
     try {
-      const res = await fetch('/gis/danang_satellite_meta.json');
+      const res = await fetch(assetUrl('/gis/danang_satellite_meta.json'));
       const meta = await res.json();
       const canvas = document.createElement('canvas');
       canvas.width = meta.cols * 256;
@@ -743,7 +749,7 @@ export class MergedMapBuilder {
 
   async _loadRealOsmGisGeometry() {
     try {
-      const res = await fetch('/gis/danang_real_gis.json');
+      const res = await fetch(assetUrl('/gis/danang_real_gis.json'));
       const gis = await res.json();
       this.gisData = gis;
       this.roadNetwork = new RealRoadNetwork(this, gis.roads.concat(SYNTHETIC_ROADS));

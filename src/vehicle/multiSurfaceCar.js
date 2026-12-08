@@ -470,6 +470,11 @@ export class MultiSurfaceCar {
     this.chassisBody.angularVelocity.set(0, 0, 0);
     const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yaw, 0));
     this.chassisBody.quaternion.set(q.x, q.y, q.z, q.w);
+    this.chassisBody.force.set(0, 0, 0);
+    this.chassisBody.torque.set(0, 0, 0);
+    this.chassisBody.aabbNeedsUpdate = true;
+    // Wheel contacts belong to the old place; the anti-roll bar would lever on them
+    for (const w of this.vehicle.wheelInfos) w.isInContact = false;
     this.lastSkidPos = [null, null];
     this.airborneTime = 0;
     this.jumpType = null;

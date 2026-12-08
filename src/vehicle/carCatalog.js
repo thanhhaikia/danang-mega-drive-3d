@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { assetUrl } from '../assetBase.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
@@ -244,7 +245,7 @@ function getGltfLoader() {
 let lineupManifest = null;
 function getLineupManifest() {
   if (!lineupManifest) {
-    lineupManifest = fetch('/models/lineup/manifest.json')
+    lineupManifest = fetch(assetUrl('/models/lineup/manifest.json'))
       .then((r) => (r.ok ? r.json() : {}))
       .then((m) => ({ ids: new Set(m.available || []), overrides: m.overrides || {} }))
       .catch(() => ({ ids: new Set(), overrides: {} }));

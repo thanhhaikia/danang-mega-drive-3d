@@ -1,3 +1,4 @@
+import './assetBase.js';
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
@@ -9,6 +10,7 @@ import { MultiSurfaceCar } from './vehicle/multiSurfaceCar.js';
 import { TrafficAndPoliceSystem } from './ai/trafficAndPolice.js';
 import { WebAudioSynth } from './audio/webAudioSynth.js';
 import { GpsMapAndTouchHUD } from './ui/gpsMapAndTouchHUD.js';
+import { QaOverlay } from './qa/qaOverlay.js';
 
 const canvas = document.getElementById('game-canvas');
 const renderer = new THREE.WebGLRenderer({
@@ -234,15 +236,15 @@ let lastTime = performance.now();
 let elapsed = 0;
 const tmpFwd = new CANNON.Vec3();
 
-function animate(now) {
-  requestAnimationFrame(animate);
-  const rawDt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
-  lastTime = now;
+let lastStepMs = 0;
+let lastHudState = null;
+
+/** One game tick without rendering: input, AI, physics. */
+function simulate(rawDt, input) {
   const dt = rawDt * playerCar.slowMoScale;
   elapsed += dt;
   realismUniforms.uRealTime.value = elapsed;
 
-  const input = hud.getInput();
   const pPos = playerCar.chassisBody.position;
   const spillwayOpen = landmarks.isSpillwayOpen();
   const isSongHanOpen = landmarks.isSongHanOpen();
@@ -274,7 +276,10 @@ function animate(now) {
   landmarks.update(dt, elapsed, pPos);
   streetscape.update(rawDt, elapsed, mapBuilder.atmosphere, pPos);
   trafficSystem.update(dt, elapsed, playerCar, isSongHanOpen);
+  const stepStart = performance.now();
   world.step(1 / 60, dt, 4);
+  streetscape.signField?.update(dt, playerCar.chassisBody);
+  lastStepMs = performance.now() - stepStart;
 
   if (region.id !== 'sontra') {
     if (playerCar.driftIntensity > 0.45) {
@@ -311,14 +316,12 @@ function animate(now) {
     spillwayOpen,
   });
 
-  playerCar.updateCamera(camera, rawDt);
-
   tmpFwd.set(1, 0, 0);
   playerCar.chassisBody.quaternion.vmult(tmpFwd, tmpFwd);
   const heading = Math.atan2(tmpFwd.z, tmpFwd.x);
   const reverse = tmpFwd.dot(playerCar.chassisBody.velocity) < -1.5;
 
-  hud.update(rawDt, {
+  lastHudState = {
     speedKmh: playerCar.speedKmh,
     reverse,
     nitro: playerCar.nitro,
@@ -338,22 +341,73 @@ function animate(now) {
     heistCompleted: landmarks.heistCompleted,
     satelliteCanvas: mapBuilder.satelliteCanvas,
     gisRoads: mapBuilder.gisData ? mapBuilder.gisData.roads : null,
-  });
+  };
+}
 
+function teleportPlayer(x, z, yaw = 0) {
+  playerCar.teleportTo(x, mapBuilder.getElevationAt(x, z) + 0.9, z, yaw);
+  mapBuilder.updateChunks(playerCar.chassisBody.position);
+  mapBuilder.update(0, elapsed, playerCar.chassisBody.position);
+}
+
+const qa = new QaOverlay({
+  renderer,
+  world,
+  playerCar,
+  mapBuilder,
+  trafficSystem,
+  streetscape,
+  onTeleport: teleportPlayer,
+  onMessage: (msg) => hud.showBanner(msg, '#34d399'),
+});
+
+function animate(now) {
+  requestAnimationFrame(animate);
+  if (window.__game.paused) {
+    lastTime = now;
+    return;
+  }
+  const rawDt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+  lastTime = now;
+  qa.frameStart();
+  simulate(rawDt, hud.getInput());
+  playerCar.updateCamera(camera, rawDt);
+  hud.update(rawDt, lastHudState);
+  qa.update(rawDt, lastStepMs);
   postFx.render(rawDt);
 }
 
 hud.showBanner('ĐƯỜNG PHỐ 3D THỰC TẾ: NHẤN V CHỌN Ô TÔ / XE MÁY (SH, LEAD, VESPA, VINFAST) • NHẤN M ĐẾN QL1A NÚI THÀNH', '#facc15');
 requestAnimationFrame(animate);
 
-if (import.meta.env.DEV) {
-  window.__game = { renderer, scene, camera, world, playerCar, trafficSystem, mapBuilder, streetscape, hud, hdriEnv, postFx };
-  // Dev screenshots: ?spawn=x,z,yawDeg&cam=0..2&clean
-  const query = new URLSearchParams(location.search);
-  if (query.get('spawn')) {
-    const [x, z, yawDeg = 0] = query.get('spawn').split(',').map(Number);
-    playerCar.teleportTo(x, 0.9, z, THREE.MathUtils.degToRad(yawDeg));
-  }
-  if (query.get('cam')) playerCar.cameraMode = Number(query.get('cam'));
-  if (query.has('clean')) hud.root.style.display = 'none';
+// Test hooks, in dev and in the static build:
+//   ?spawn=x,z,yawDeg  ?cam=0..2  ?clean (no HUD)  ?qa (F3 overlay open)  ?low (low graphics)
+window.__game = {
+  renderer, scene, camera, world, playerCar, trafficSystem, mapBuilder, streetscape, hud, hdriEnv, postFx, qa,
+  simulate,
+  teleportPlayer,
+  paused: false,
+  /** Headless physics smoke test (see scripts/physics-smoke.mjs). Rendering is paused while it runs. */
+  async runPhysicsSmoke(options) {
+    const { runPhysicsSmoke } = await import('./qa/physicsSmoke.js');
+    this.paused = true;
+    try {
+      return await runPhysicsSmoke(this, options);
+    } finally {
+      this.paused = false;
+    }
+  },
+};
+const query = new URLSearchParams(location.search);
+if (query.get('spawn')) {
+  const [x, z, yawDeg = 0] = query.get('spawn').split(',').map(Number);
+  playerCar.teleportTo(x, 0.9, z, THREE.MathUtils.degToRad(yawDeg));
+}
+if (query.get('cam')) playerCar.cameraMode = Number(query.get('cam'));
+if (query.has('clean')) hud.root.style.display = 'none';
+if (query.has('qa')) qa.toggle(true);
+if (query.has('low')) {
+  hud.qualityProfile = 'mobile';
+  hud._refreshQualityButton();
+  applyQualityProfile('mobile');
 }
