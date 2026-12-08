@@ -1426,6 +1426,7 @@ export class TrafficAndPoliceSystem {
     // A cruiser appears at least 75 m away, on ground its whole footprint fits on, clear of other cars
     let sx = 0;
     let sz = 0;
+    let found = false;
     for (let attempt = 0; attempt < 24; attempt++) {
       const angle = Math.random() * Math.PI * 2;
       const range = Math.max(POLICE_SPAWN_MIN, 115 + unit.id * 12 - attempt * 3) + (attempt % 4) * 14;
@@ -1446,7 +1447,13 @@ export class TrafficAndPoliceSystem {
         this.stats.spawnRejected++;
         continue;
       }
+      found = true;
       break;
+    }
+    // No free spot this frame: stay parked, the next frame samples again
+    if (!found) {
+      this._parkUnit(unit, true);
+      return false;
     }
     const sy = this.map.getElevationAt(sx, sz) + 0.08;
     unit.body.position.set(sx, sy, sz);
@@ -1461,6 +1468,7 @@ export class TrafficAndPoliceSystem {
     st.policeSpawns++;
     st.policeSpawnMin = Math.min(st.policeSpawnMin ?? Infinity, Math.hypot(sx - playerPos.x, sz - playerPos.z));
     if (this._blocked(sx, sz, 2.6)) st.policeSpawnBlocked++;
+    return true;
   }
 
   _recycleFarTrafficNearPlayer(playerPos) {
@@ -1573,13 +1581,13 @@ export class TrafficAndPoliceSystem {
   }
 
   onPlayerCollision(impactSpeed, hitBody) {
-    if (impactSpeed < 6.0 || this.resetGuard > 0) return;
+    if (this.resetGuard > 0) return;
     const hitPolice = this.policePool.some((p) => p.body === hitBody);
     const hitTraffic = this.trafficPool.some((t) => t.body === hitBody);
-    // Being shoved by a cruiser, or bounced by it into the next car or wall, is not the player's
-    // offence: only the player's own speed towards what was hit counts
+    // Being run into by another vehicle, or bounced by it into the next car or wall, is not the
+    // player's offence: only the player's own speed towards what was hit counts
     if (this.shovedTimer > 0) {
-      if (hitPolice) this.shovedTimer = 1.2;
+      if (hitPolice || hitTraffic) this.shovedTimer = 1.5;
       return;
     }
     if (hitPolice || hitTraffic) {
@@ -1587,9 +1595,10 @@ export class TrafficAndPoliceSystem {
       const dz = hitBody.position.z - this.playerBody.position.z;
       const closing = (this.playerPrevVel.x * dx + this.playerPrevVel.z * dz) / (Math.hypot(dx, dz) || 1);
       if (closing < 3) {
-        if (hitPolice) this.shovedTimer = 1.2;
+        this.shovedTimer = 1.5;
         return;
       }
+      if (impactSpeed < 6.0) return;
       if (hitPolice) this.addHeat(95, 'VA CHẠM XE CẢNH SÁT GIAO THÔNG!');
       else this.addHeat(48, 'GÂY VA CHẠM GIAO THÔNG');
     } else if (impactSpeed > 19) {
@@ -1736,7 +1745,8 @@ export class TrafficAndPoliceSystem {
         this.quietTimer = WANTED_QUIET_S;
         if (this.wantedStars > 1) {
           this.wantedStars--;
-          this.heatPoints = this.wantedStars * 85;
+          // One star's worth of heat goes; what was earned towards the next star is kept
+          this.heatPoints = Math.max(0, Math.min(this.heatPoints - 85, this.wantedStars * 85));
           if (this.onWantedChanged) this.onWantedChanged(this.wantedStars, this.isEvading);
           if (this.onEventBanner) this.onEventBanner(`TRUY NÃ GIẢM CÒN ${this.wantedStars} SAO`, '#10b981');
         } else {
@@ -1901,7 +1911,7 @@ export class TrafficAndPoliceSystem {
     for (let i = 0; i < this.policePool.length; i++) {
       const p = this.policePool[i];
       if (i < desiredPolice && !p.active) {
-        this._activatePoliceUnit(p, pVec);
+        if (!this._activatePoliceUnit(p, pVec)) continue;
       } else if (i >= desiredPolice && p.active) {
         this._parkUnit(p, true);
         continue;
@@ -1915,7 +1925,7 @@ export class TrafficAndPoliceSystem {
         this.addHeat(90, 'CHẠY QUÁ TỐC ĐỘ QUA XE TUẦN TRA CSGT!');
       }
 
-      p.held = this.resetGuard > 0 && distToPlayer < RESET_GUARD_RADIUS && (p.knockedTimer > 0 || p.currentSpeed < 1.5);
+      p.held = this.resetGuard > 0 && distToPlayer < RESET_GUARD_RADIUS && (!chasing || p.knockedTimer > 0 || p.currentSpeed < 1.5);
       // A knocked cruiser needs the ground under it; a driven one follows the terrain itself
       p.body.collisionFilterMask =
         p.knockedTimer > 0 ? COLLISION_GROUPS.VEHICLE | COLLISION_GROUPS.GROUND | COLLISION_GROUPS.WALL : COLLISION_GROUPS.VEHICLE;
@@ -1956,11 +1966,11 @@ export class TrafficAndPoliceSystem {
           p.prevWpIdx = p.wpIdx;
           p.wpIdx = (p.wpIdx + 1) % loop.length;
         }
-        this._steerTowards(p, tx, tz, 14, dt, isSongHanOpen, false);
+        // After R a patrol passing within 25 m pulls up as well
+        if (p.held) p.currentSpeed *= Math.max(0, 1 - dt * 12);
+        this._steerTowards(p, tx, tz, p.held ? 0 : 14, dt, isSongHanOpen, false);
       } else {
-        if (distToPlayer > 270 || p.body.position.y < -1.4) {
-          this._activatePoliceUnit(p, pVec);
-        }
+        if ((distToPlayer > 270 || p.body.position.y < -1.4) && !this._activatePoliceUnit(p, pVec)) continue;
 
         let aimX = pPos.x;
         let aimZ = pPos.z;
