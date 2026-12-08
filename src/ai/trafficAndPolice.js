@@ -1595,7 +1595,9 @@ export class TrafficAndPoliceSystem {
       const dz = hitBody.position.z - this.playerBody.position.z;
       const closing = (this.playerPrevVel.x * dx + this.playerPrevVel.z * dz) / (Math.hypot(dx, dz) || 1);
       if (closing < 3) {
-        this.shovedTimer = 1.5;
+        // Only a vehicle that came at the player shoves it; a slow scrape excuses nothing later
+        const incoming = -(hitBody.velocity.x * dx + hitBody.velocity.z * dz) / (Math.hypot(dx, dz) || 1);
+        if (incoming > 1.5 || impactSpeed >= 6.0) this.shovedTimer = 1.5;
         return;
       }
       if (impactSpeed < 6.0) return;

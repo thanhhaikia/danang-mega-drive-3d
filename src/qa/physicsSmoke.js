@@ -312,11 +312,15 @@ export async function runPhysicsSmoke(game, { onLog = () => {}, only = null } = 
     body.velocity.set(Math.cos(yaw) * 7, 0, -Math.sin(yaw) * 7);
     let unitLift = 0;
     let touched = false;
+    // The bump itself is a traffic offence; keep the cruisers it would call out of this check
+    const addHeat = ts.addHeat;
+    ts.addHeat = () => {};
     const m = run(240, (i) => (i < 50 ? { ...IDLE, throttle: 0.6 } : IDLE), () => {
       unitLift = Math.max(unitLift, unit.body.position.y - map.getElevationAt(unit.body.position.x, unit.body.position.z));
       if (unit.knockedTimer > 0) touched = true;
       return false;
     });
+    ts.addHeat = addHeat;
     if (unit.loopIdx === 98) {
       Object.assign(unit, saved);
       if (!ts._respawn(unit, body.position)) ts._respawn(unit, body.position, Infinity);
