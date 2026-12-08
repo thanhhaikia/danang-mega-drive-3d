@@ -62,12 +62,16 @@
     "peugeot_3008": {
       "hide": [
         "wheel002_Material001_0"
-      ]
+      ],
+      "yawDeg": -34
     },
     "kia_sorento": {
       "yawDeg": 180
     },
     "kia_sorento_pe": {
+      "yawDeg": 180
+    },
+    "bmw_g60": {
       "yawDeg": 180
     }
   }
