@@ -223,11 +223,12 @@ export class PostFx {
     this.camera = camera;
     this.enabled = false;
     const ext = renderer.extensions;
-    const floatTargets = ext.has('EXT_color_buffer_float') || ext.has('EXT_color_buffer_half_float');
+    // Bloom and the HDR scene buffer both need renderable half-float targets; without them render directly
+    this.supported = ext.has('EXT_color_buffer_float') || ext.has('EXT_color_buffer_half_float');
     const size = renderer.getDrawingBufferSize(new THREE.Vector2());
     const target = new THREE.WebGLRenderTarget(size.x, size.y, {
-      type: floatTargets ? THREE.HalfFloatType : THREE.UnsignedByteType,
-      samples: floatTargets ? 4 : 0,
+      type: THREE.HalfFloatType,
+      samples: 4,
     });
     this.composer = new EffectComposer(renderer, target);
     this.composer.addPass(new RenderPass(scene, camera));
@@ -258,7 +259,7 @@ export class PostFx {
   }
 
   render(dt) {
-    if (this.enabled) this.composer.render(dt);
+    if (this.enabled && this.supported) this.composer.render(dt);
     else this.renderer.render(this.scene, this.camera);
   }
 }
