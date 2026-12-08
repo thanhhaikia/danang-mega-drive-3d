@@ -290,9 +290,13 @@ export class RealRowHouses {
         const key = this._key(x, z);
         if (this.occupied.has(key)) return null;
         if (this.net.roadAt(x, z, road, 2.6)) return null;
-        if (this.map.getSurfaceType(x, z) !== 'UrbanHighwayAsphalt') return null;
         cells.push(key);
       }
+    }
+    // Lots are a few metres wide, so the corners and centre are enough to stay off water and sand
+    for (const [u, d] of [[0, 0], [width, 0], [0, depth], [width, depth], [width / 2, depth / 2]]) {
+      const surface = this.map.getSurfaceType(ax + tx * u + ox * d, az + tz * u + oz * d);
+      if (surface !== 'UrbanHighwayAsphalt') return null;
     }
     return cells;
   }
