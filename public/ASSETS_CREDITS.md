@@ -10,3 +10,10 @@
 | `textures/ground_*` | ambientCG — Ground037 | CC0 |
 | `textures/paving_*` | ambientCG — PavingStones130 | CC0 |
 | `textures/water_normals.jpg` | three.js examples (`waternormals.jpg`) | MIT |
+
+## Vehicle lineup models (`models/lineup/`)
+
+Added with `npm run add-model -- <id> <file.glb> "<model name> — <author> (<source URL>) — <license>"`.
+
+| File | Source / License |
+|---|---|

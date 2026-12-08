@@ -6,12 +6,13 @@ import {
   CAR_BRANDS,
   CAR_PAINTS,
   loadCarGltf,
+  loadCarModelForSpec,
 } from './carCatalog.js';
 import {
   createCarDriverFigure,
   createVietnameseScooterMesh,
 } from './vietnamScooters.js';
-import { attachRaycastClampedCsgtKit } from '../ai/trafficAndPolice.js';
+import { attachRaycastClampedCsgtKit, createVehicleMesh } from '../ai/trafficAndPolice.js';
 
 export const loadFerrariModel = () => loadCarGltf('/models/ferrari.glb');
 
@@ -324,11 +325,29 @@ export class MultiSurfaceCar {
       this.plateMesh.material.map = createLicensePlateTexture(spec.plate);
       this.plateMesh.material.needsUpdate = true;
       this.plateMesh.position.x = -spec.lengthMeters * 0.5 + 0.06;
-      this.plateMesh.position.y = spec.id === 'mercedes' ? -0.18 : -0.15;
+      this.plateMesh.position.y = spec.id === 'mercedes' || spec.fallbackId === 'mercedes' ? -0.18 : -0.15;
     }
 
-    loadCarGltf(spec.url)
-      .then((gltf) => {
+    if (spec.procedural) {
+      if (this.activeModelHolder) this.chassisGroup.remove(this.activeModelHolder);
+      const { group } = createVehicleMesh(spec.procedural, spec.defaultColor);
+      const box = new THREE.Box3().setFromObject(group);
+      group.scale.setScalar(spec.lengthMeters / box.getSize(new THREE.Vector3()).x);
+      group.position.set(-box.getCenter(new THREE.Vector3()).x * group.scale.x, spec.groundOffsetY, 0);
+      group.traverse((o) => {
+        if (o.isMesh) o.castShadow = o.receiveShadow = true;
+      });
+      const holder = new THREE.Group();
+      holder.add(group);
+      this.activeModelHolder = holder;
+      this.paintMaterials = [];
+      this.chassisGroup.add(holder);
+      this.fallbackGroup.visible = false;
+      return spec;
+    }
+
+    loadCarModelForSpec(spec)
+      .then(({ gltf, spec: modelSpec }) => {
         if (myToken !== this.loadToken) return;
 
         if (this.activeModelHolder) {
@@ -336,7 +355,7 @@ export class MultiSurfaceCar {
           this.activeModelHolder = null;
         }
 
-        const built = buildNormalizedCarInstance(gltf, spec);
+        const built = buildNormalizedCarInstance(gltf, modelSpec);
         this.activeModelHolder = built.holder;
         this.paintMaterials = built.paintMaterials;
 
@@ -757,7 +776,9 @@ export class MultiSurfaceCar {
     this.chassisBody.quaternion.vmult(fwd, fwd);
     const fwdV = new THREE.Vector3(fwd.x, fwd.y, fwd.z).normalize();
 
-    const isSuv = this.currentBrand.id === 'mercedes';
+    const brand = this.currentBrand;
+    const isTruck = Boolean(brand.procedural);
+    const isSuv = brand.id === 'mercedes' || brand.fallbackId === 'mercedes' || isTruck;
     const isScooter = Boolean(this.currentBrand.isScooter);
     let desiredPos;
     let desiredLook;
@@ -773,8 +794,12 @@ export class MultiSurfaceCar {
       this.camPos.lerp(desiredPos, Math.min(1, dt * 24));
       this.camLook.lerp(desiredLook, Math.min(1, dt * 24));
     } else {
-      const dist = this.cameraMode === 1 ? (isScooter ? 6.8 : 8.8) : isSuv ? 5.8 : isScooter ? 4.0 : 5.2;
-      const height = this.cameraMode === 1 ? (isScooter ? 2.45 : 3.2) : isSuv ? 2.15 : isScooter ? 1.56 : 1.82;
+      let dist = this.cameraMode === 1 ? (isScooter ? 6.8 : 8.8) : isSuv ? 5.8 : isScooter ? 4.0 : 5.2;
+      let height = this.cameraMode === 1 ? (isScooter ? 2.45 : 3.2) : isSuv ? 2.15 : isScooter ? 1.56 : 1.82;
+      if (isTruck) {
+        dist += 3.2;
+        height += 1.6;
+      }
       const vel = this.chassisBody.velocity;
       const speedHoriz = Math.hypot(vel.x, vel.z);
       const followDir = fwdV.clone();
