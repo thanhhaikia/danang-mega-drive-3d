@@ -401,7 +401,7 @@ window.__game = {
 const query = new URLSearchParams(location.search);
 if (query.get('spawn')) {
   const [x, z, yawDeg = 0] = query.get('spawn').split(',').map(Number);
-  playerCar.teleportTo(x, 0.9, z, THREE.MathUtils.degToRad(yawDeg));
+  teleportPlayer(x, z, THREE.MathUtils.degToRad(yawDeg));
 }
 if (query.get('cam')) playerCar.cameraMode = Number(query.get('cam'));
 if (query.has('clean')) hud.root.style.display = 'none';
