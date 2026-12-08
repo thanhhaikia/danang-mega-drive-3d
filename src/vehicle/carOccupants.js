@@ -208,7 +208,11 @@ const raycaster = new THREE.Raycaster();
  * Front and rear Vietnamese plates as one mesh, 2 cm proud of the bumper surface found by
  * raycasting `holder` (+X forward) at `height` metres above the car's lowest point.
  */
-export function attachVietnamPlates(holder, text, { height = 0.54, scale = 1, bg, fg, frontHeight = null } = {}) {
+export function attachVietnamPlates(
+  holder,
+  text,
+  { height = 0.54, scale = 1, bg, fg, frontHeight = null, frontScale = null } = {}
+) {
   holder.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(holder);
   const inv = holder.matrixWorld.clone().invert();
@@ -216,22 +220,32 @@ export function attachVietnamPlates(holder, text, { height = 0.54, scale = 1, bg
   holder.traverse((o) => {
     if (o.isMesh && o.visible && o.name !== 'driver') targets.push(o);
   });
-  const surface = (dir, y) => {
+  const zMid = (box.min.z + box.max.z) / 2;
+  const depthAt = (dir, y, z) => {
     // dir +1: front bumper seen from ahead of the car
-    const origin = new THREE.Vector3(dir > 0 ? box.max.x + 1 : box.min.x - 1, box.min.y + y, (box.min.z + box.max.z) / 2);
+    const origin = new THREE.Vector3(dir > 0 ? box.max.x + 1 : box.min.x - 1, box.min.y + y, z);
     raycaster.set(origin.applyMatrix4(holder.matrixWorld), new THREE.Vector3(-dir, 0, 0).transformDirection(holder.matrixWorld));
     raycaster.far = 2.2;
     const hit = raycaster.intersectObjects(targets, false)[0];
-    return hit ? hit.point.applyMatrix4(inv).x : dir > 0 ? box.max.x : box.min.x;
+    return hit ? hit.point.applyMatrix4(inv).x : null;
   };
-  const w = 0.47 * scale;
-  const h = 0.115 * scale;
+  // Five rays across the plate, middle value: a tow hook or badge in the centre would otherwise
+  // leave the plate hanging in the air in front of the bumper
+  const surface = (dir, y, halfW) => {
+    const hits = [-1, -0.5, 0, 0.5, 1].map((k) => depthAt(dir, y, zMid + k * halfW)).filter((x) => x != null);
+    if (!hits.length) return dir > 0 ? box.max.x : box.min.x;
+    hits.sort((a, b) => a - b);
+    return hits[hits.length >> 1];
+  };
   const parts = [];
   for (const dir of [1, -1]) {
+    const k = dir > 0 ? (frontScale ?? scale) : scale;
+    const w = 0.47 * k;
+    const h = 0.115 * k;
     const y = dir > 0 ? (frontHeight ?? Math.min(height, 0.46)) : height;
     const g = new THREE.PlaneGeometry(w, h);
     g.rotateY((dir * Math.PI) / 2);
-    g.translate(surface(dir, y) + dir * 0.02, box.min.y + y, (box.min.z + box.max.z) / 2);
+    g.translate(surface(dir, y, w * 0.45) + dir * 0.02, box.min.y + y, zMid);
     parts.push(g);
   }
   const mesh = new THREE.Mesh(

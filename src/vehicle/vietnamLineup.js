@@ -25,7 +25,7 @@ export const VN_LINEUP = [
   bmw({ id: 'bmw_g60', code: 4, name: 'BMW 5 Series 530i (G60)', badge: 'ĐỨC • SEDAN DOANH NHÂN', fallbackId: 'bmw', lengthMeters: 5.06, mass: 1720, maxSpeed: 250, torque: 10400, plate: '43A - 530.60', desc: 'Sedan hạng E thế hệ mới, viền lưới tản nhiệt phát sáng Iconic Glow.' }),
 
   mazda({ id: 'mazda3', code: 5, name: 'New Mazda 3 Sedan', badge: 'NHẬT BẢN • SEDAN HẠNG C', lengthMeters: 4.66, mass: 1330, maxSpeed: 210, torque: 8600, plate: '43A - 333.33', desc: 'Thiết kế KODO tối giản, sedan hạng C bán chạy tại Đà Nẵng.' }),
-  mazda({ id: 'mazda_cx5', code: 6, name: 'Mazda CX-5 Premium', badge: 'NHẬT BẢN • CUV 5 CHỖ', fallbackId: 'mercedes', lengthMeters: 4.55, mass: 1600, maxSpeed: 200, torque: 9400, plate: '43A - 555.55', desc: 'Mẫu CUV quốc dân, gầm cao vừa phải, vận hành êm.' }),
+  mazda({ id: 'mazda_cx5', plateFrontScale: 1.5, plateFrontY: 0.42, plateY: 0.17, code: 6, name: 'Mazda CX-5 Premium', badge: 'NHẬT BẢN • CUV 5 CHỖ', fallbackId: 'mercedes', lengthMeters: 4.55, mass: 1600, maxSpeed: 200, torque: 9400, plate: '43A - 555.55', desc: 'Mẫu CUV quốc dân, gầm cao vừa phải, vận hành êm.' }),
   mazda({ id: 'mazda_cx8', bodyFrom: 'mazda_cx5', code: 7, name: 'Mazda CX-8 Premium AWD', badge: 'NHẬT BẢN • SUV 7 CHỖ', fallbackId: 'mercedes', lengthMeters: 4.9, mass: 1830, maxSpeed: 196, torque: 10200, plate: '43A - 888.08', desc: 'SUV 3 hàng ghế cho gia đình, khoang rộng và cách âm tốt. (Thân xe tạm: dùng dáng CX-5 thu theo đúng chiều dài.)' }),
   mazda({ id: 'mazda_cx3', code: 8, name: 'Mazda CX-3 Luxury', badge: 'NHẬT BẢN • CUV ĐÔ THỊ', fallbackId: 'kia', lengthMeters: 4.28, mass: 1280, maxSpeed: 190, torque: 8000, plate: '43A - 303.03', desc: 'CUV cỡ nhỏ linh hoạt trong phố, xoay trở dễ dàng.' }),
 

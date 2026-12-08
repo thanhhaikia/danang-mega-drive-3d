@@ -342,7 +342,8 @@ export class MultiSurfaceCar {
     this.fallbackGroup.visible = false;
     this.modelReady = false;
     if (this.plateMesh) {
-      this.plateMesh.visible = true;
+      // Belongs to the box stand-in: with no body it would hang in mid-air while the model loads
+      this.plateMesh.visible = false;
       this.plateMesh.material.map = createLicensePlateTexture(spec.plate);
       this.plateMesh.material.needsUpdate = true;
       this.plateMesh.position.x = -spec.lengthMeters * 0.5 + 0.06;
@@ -400,8 +401,9 @@ export class MultiSurfaceCar {
           const truck = driverClassFor(spec, built.dimensions) === 'truck';
           attachVietnamPlates(this.activeModelHolder, spec.plate, {
             height: (spec.plateY ?? (spec.id === 'mercedes' ? -0.18 : -0.15)) - modelSpec.groundOffsetY,
-            frontHeight: truck ? 0.72 : null,
+            frontHeight: truck ? 0.72 : (spec.plateFrontY ?? null),
             scale: spec.plateScale ?? 1,
+            frontScale: spec.plateFrontScale,
           });
         }
 
@@ -419,7 +421,10 @@ export class MultiSurfaceCar {
       .catch((err) => {
         if (myToken !== this.loadToken) return;
         console.warn('Car GLB load error:', spec.url, err);
-        if (!this.activeModelHolder) this.fallbackGroup.visible = true;
+        if (!this.activeModelHolder) {
+          this.fallbackGroup.visible = true;
+          if (this.plateMesh) this.plateMesh.visible = true;
+        }
       });
 
     return spec;
@@ -458,6 +463,18 @@ export class MultiSurfaceCar {
     const chosen = CAR_PAINTS[this.paintIndex];
     const hex = chosen.hex !== null ? chosen.hex : this.currentBrand.defaultColor;
     this.fallbackMat.color.setHex(hex);
+    // This car gets paint materials of its own before the first respray, so no other car that
+    // happens to share one can change colour with it
+    if (this.activeModelHolder && !this.activeModelHolder.userData.ownPaint) {
+      const own = new Map(this.paintMaterials.map((m) => [m, m.clone()]));
+      this.activeModelHolder.traverse((o) => {
+        if (!o.isMesh) return;
+        if (Array.isArray(o.material)) o.material = o.material.map((m) => own.get(m) ?? m);
+        else if (own.has(o.material)) o.material = own.get(o.material);
+      });
+      this.paintMaterials = [...own.values()];
+      this.activeModelHolder.userData.ownPaint = true;
+    }
     for (const mat of this.paintMaterials) {
       mat.color.setHex(hex);
     }

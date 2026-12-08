@@ -294,6 +294,8 @@ export async function loadCarModelForSpec(spec) {
       yawDeg: o.yawDeg || 0,
       paintMatchers: o.paint || spec.paintMatchers || [],
       hideMeshes: o.hide,
+      hideMaterials: o.hideMaterials,
+      glassMaterials: o.glass,
     };
     try {
       return { gltf: await loadCarGltf(own.url), spec: own };
@@ -744,7 +746,10 @@ export function buildNormalizedCarInstance(gltf, spec) {
 
     const mats = Array.isArray(child.material) ? child.material : [child.material];
     // Number plates modelled on the source car (Texas, Philippine, dealer plates) make way for ours
-    if (FOREIGN_PLATE.test(child.name) || mats.some((m) => m && FOREIGN_PLATE.test(m.name || ''))) {
+    if (
+      FOREIGN_PLATE.test(child.name) ||
+      mats.some((m) => m && (FOREIGN_PLATE.test(m.name || '') || spec.hideMaterials?.includes(m.name)))
+    ) {
       child.visible = false;
       return;
     }
@@ -752,6 +757,28 @@ export function buildNormalizedCarInstance(gltf, spec) {
       if (!m) return m;
       const matName = (m.name || '').toLowerCase();
       const meshName = (child.name || '').toLowerCase();
+      if (spec.glassMaterials?.includes(m.name)) {
+        // Windows and lamps share one texture whose alpha is the glass: smoke the clear parts,
+        // leave the lamps as painted
+        if (!restyled.has(m)) {
+          const glass = m.clone();
+          glass.transparent = true;
+          glass.depthWrite = false;
+          glass.roughness = 0.1;
+          glass.onBeforeCompile = (shader) => {
+            shader.fragmentShader = shader.fragmentShader.replace(
+              '#include <map_fragment>',
+              `#include <map_fragment>
+              diffuseColor.rgb = mix(vec3(0.04, 0.05, 0.07), diffuseColor.rgb, diffuseColor.a);
+              diffuseColor.a = max(diffuseColor.a, ${glassOpacity.toFixed(2)});`
+            );
+          };
+          glass.customProgramCacheKey = () => 'smoked-atlas-glass';
+          glass.userData.mergeKey = `${m.uuid}|smoked`;
+          restyled.set(m, glass);
+        }
+        return restyled.get(m);
+      }
       const seeThrough = (m.transparent && m.opacity < 0.9) || m.transmission > 0;
       if (seeThrough && !LAMP_GLASS.test(matName) && !LAMP_GLASS.test(meshName)) {
         // Smoked window glass: hides most of the cabin and costs no transmission pass
