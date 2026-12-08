@@ -330,7 +330,7 @@ export class MultiSurfaceCar {
 
     if (spec.procedural) {
       if (this.activeModelHolder) this.chassisGroup.remove(this.activeModelHolder);
-      const { group } = createVehicleMesh(spec.procedural, spec.defaultColor);
+      const { group, paintMat } = createVehicleMesh(spec.procedural, spec.defaultColor);
       const box = new THREE.Box3().setFromObject(group);
       group.scale.setScalar(spec.lengthMeters / box.getSize(new THREE.Vector3()).x);
       group.position.set(-box.getCenter(new THREE.Vector3()).x * group.scale.x, spec.groundOffsetY, 0);
@@ -340,7 +340,7 @@ export class MultiSurfaceCar {
       const holder = new THREE.Group();
       holder.add(group);
       this.activeModelHolder = holder;
-      this.paintMaterials = [];
+      this.paintMaterials = paintMat ? [paintMat] : [];
       this.chassisGroup.add(holder);
       this.fallbackGroup.visible = false;
       return spec;

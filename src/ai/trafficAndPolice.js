@@ -710,7 +710,7 @@ export function createVehicleMesh(kind, colorHex, index = 0) {
       haz.position.set(1.7, 2.45, 0);
       group.add(haz);
     }
-    return { group, hazardMat };
+    return { group, hazardMat, paintMat: cabMat };
   }
 
   // 4. Realistic 3D Cars, Đà Nẵng Taxis, and Authentic Raycast-Clamped Vietnamese CSGT Police Cruisers!
