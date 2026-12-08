@@ -202,7 +202,7 @@ export async function runPhysicsSmoke(game, { onLog = () => {}, only = null } = 
         const pass = sign.down && kept > 0.8 && kept < 0.93 && post.minUp > 0.8;
         record('sign hit at speed', pass, `down=${sign.down} speed ${(before * 3.6).toFixed(1)} -> ${(after * 3.6).toFixed(1)} km/h (kept ${(kept * 100).toFixed(0)} %) closest=${closest.toFixed(2)} m y=${body.position.y.toFixed(2)} signsNear=${signs.nearCount} signsDown=${signs.downCount}`);
 
-        // Same sign type at 9 km/h: the post holds and the car does not pass through it
+        // Same sign type at walking pace: the post still gives way and the car is not stopped dead
         const other = candidates.find((s) => !s.down && s !== sign);
         if (other) {
           let from = null;
@@ -217,7 +217,7 @@ export async function runPhysicsSmoke(game, { onLog = () => {}, only = null } = 
             place(from[0], from[1], yaw2, 2.5);
             run(200, (i) => (speed(body) < 2.5 && i < 150 ? { ...IDLE, throttle: 0.4 } : IDLE));
             const passed = (body.position.x - other.x) * Math.cos(from[2]) + (body.position.z - other.z) * Math.sin(from[2]) < -1;
-            record('sign touched slowly', !other.down && !passed, `down=${other.down} drovePast=${passed}`);
+            record('sign falls at a slow touch', other.down && passed, `down=${other.down} drovePast=${passed}`);
           }
         }
         done = true;
@@ -226,6 +226,44 @@ export async function runPhysicsSmoke(game, { onLog = () => {}, only = null } = 
       if (done) break;
     }
     if (!done) record('sign hit at speed', false, 'no reachable sign found');
+  }
+
+  // Teleport and car change wipe speed, spin, damage and the police chase
+  if (want('reset')) {
+    const bad = [];
+    const dirty = () => {
+      body.velocity.set(14, 3, -9);
+      body.angularVelocity.set(2, 3, -2);
+      body.quaternion.setFromEuler(0.7, 0.3, 1.1);
+      playerCar.health = 31;
+      ts.wantedStars = 3;
+      ts.heatPoints = 240;
+    };
+    const verify = (label, yaw) => {
+      const fwd = body.quaternion.vmult(new body.position.constructor(1, 0, 0));
+      const up = body.quaternion.vmult(new body.position.constructor(0, 1, 0));
+      const chasing = ts.policePool.filter((p) => p.active).length;
+      if (speed(body) > 1e-6 || body.velocity.length() > 1e-6) bad.push(`${label}: v=${body.velocity.length().toFixed(2)}`);
+      if (body.angularVelocity.length() > 1e-6) bad.push(`${label}: w=${body.angularVelocity.length().toFixed(2)}`);
+      if (up.y < 0.999) bad.push(`${label}: up=${up.y.toFixed(3)}`);
+      if (yaw !== null && Math.hypot(fwd.x - Math.cos(yaw), fwd.z + Math.sin(yaw)) > 1e-3) bad.push(`${label}: heading off`);
+      if (playerCar.health !== 100) bad.push(`${label}: health=${playerCar.health}`);
+      if (ts.wantedStars !== 0 || ts.heatPoints !== 0) bad.push(`${label}: wanted=${ts.wantedStars}`);
+      if (chasing) bad.push(`${label}: ${chasing} cruisers still out`);
+    };
+    dirty();
+    teleportPlayer(-415, 14, 1.2);
+    verify('teleport', 1.2);
+    dirty();
+    game.hud.cb.onSelectCarBrand(playerCar.currentBrand.id);
+    verify('car change', null);
+    let stored = 0;
+    try {
+      stored = window.localStorage.length;
+    } catch {
+      stored = 0;
+    }
+    record('teleport and car change reset the car', bad.length === 0 && stored === 0, bad.join('; ') || `v=0 w=0 upright health=100 wanted=0 localStorage keys=${stored}`);
   }
 
   // 4. Row house hit at 50 km/h: stopped at the facade, never inside the footprint

@@ -217,13 +217,62 @@ export class LandmarksAndDams {
     this.spillwayMistMesh.visible = false;
     g.add(this.spillwayMistMesh);
 
-    const sign = new THREE.Mesh(
-      new THREE.PlaneGeometry(20, 4.8),
-      new THREE.MeshBasicMaterial({ map: createNeonSignTexture('CẦU RỒNG • ĐÀ NẴNG', '#140c02', '#facc15'), side: THREE.DoubleSide })
-    );
-    sign.position.set(-292, yDeck + 9.5, 3.5);
-    sign.rotation.y = -Math.PI / 2;
-    g.add(sign);
+    // Dragon tail on the west end: a tapering curl ending in a fin fan
+    const tailPts = [];
+    for (let i = 0; i <= 12; i++) {
+      const t = i / 12;
+      tailPts.push(new THREE.Vector3(-275 - t * 17, yDeck + 3.5 + Math.sin(t * Math.PI * 0.85) * 8.5, 3.0 + Math.sin(t * Math.PI) * 1.6));
+    }
+    const tailCurve = new THREE.CatmullRomCurve3(tailPts);
+    const tailGeo = new THREE.TubeGeometry(tailCurve, 24, 1.85, 10, false);
+    const tp = tailGeo.attributes.position;
+    const centre = new THREE.Vector3();
+    for (let i = 0; i < tp.count; i++) {
+      const t = Math.floor(i / 11) / 24;
+      tailCurve.getPoint(t, centre);
+      const k = 1 - t * 0.72;
+      tp.setXYZ(i, centre.x + (tp.getX(i) - centre.x) * k, centre.y + (tp.getY(i) - centre.y) * k, centre.z + (tp.getZ(i) - centre.z) * k);
+    }
+    tailGeo.computeVertexNormals();
+    const tail = new THREE.Mesh(tailGeo, this.dragonLedMat);
+    tail.castShadow = true;
+    g.add(tail);
+    const tailEnd = tailPts[tailPts.length - 1];
+    for (const [pitch, len] of [[0.25, 7.5], [0.75, 6.2], [-0.3, 6.2], [1.25, 4.6], [-0.85, 4.6]]) {
+      const fin = new THREE.Mesh(new THREE.ConeGeometry(0.9, len, 4), this.dragonLedMat);
+      fin.scale.z = 0.3;
+      fin.position.set(tailEnd.x - Math.cos(pitch) * len * 0.5, tailEnd.y + Math.sin(pitch) * len * 0.5, tailEnd.z);
+      fin.rotation.z = Math.PI / 2 + pitch;
+      g.add(fin);
+    }
+
+    // Street lamps on both parapets, every 33 m of the level span
+    const lampCount = 21;
+    const poleGeo = new THREE.CylinderGeometry(0.11, 0.16, 8.5, 6);
+    poleGeo.translate(0, 4.25, 0);
+    const headGeo = new THREE.BoxGeometry(0.5, 0.18, 1.9);
+    const poles = new THREE.InstancedMesh(poleGeo, railMat, lampCount * 2);
+    this.bridgeLampMat = new THREE.MeshStandardMaterial({ color: 0xfff4d6, emissive: 0xffd9a0, emissiveIntensity: 0.4 });
+    const lampHeads = new THREE.InstancedMesh(headGeo, this.bridgeLampMat, lampCount * 2);
+    const lampYaw = Math.atan2(21.5, 660);
+    const dummy = new THREE.Object3D();
+    dummy.rotation.y = lampYaw;
+    for (let i = 0; i < lampCount; i++) {
+      const t = i / (lampCount - 1);
+      const cx = -290 + 660 * t;
+      const cz = 3.5 - 21.5 * t;
+      for (const side of [-1, 1]) {
+        const n = i * 2 + (side > 0 ? 1 : 0);
+        const off = side * (halfW - 0.45);
+        dummy.position.set(cx + Math.sin(lampYaw) * off, yDeck, cz + Math.cos(lampYaw) * off);
+        dummy.updateMatrix();
+        poles.setMatrixAt(n, dummy.matrix);
+        dummy.position.set(cx + Math.sin(lampYaw) * (off - side * 0.8), yDeck + 8.5, cz + Math.cos(lampYaw) * (off - side * 0.8));
+        dummy.updateMatrix();
+        lampHeads.setMatrixAt(n, dummy.matrix);
+      }
+    }
+    g.add(poles, lampHeads);
   }
 
   _buildSongHanBridgeRealGPS() {
@@ -294,13 +343,6 @@ export class LandmarksAndDams {
       this.songHanBaseYaw
     );
 
-    const sign = new THREE.Mesh(
-      new THREE.PlaneGeometry(18, 4.4),
-      new THREE.MeshBasicMaterial({ map: createNeonSignTexture('CẦU SÔNG HÀN', '#06182c', '#38bdf8'), side: THREE.DoubleSide })
-    );
-    sign.position.set(-262, yDeck + 8.5, -1197);
-    sign.rotation.y = -Math.PI / 2;
-    g.add(sign);
   }
 
   _buildTranThiLySailBridgeRealGPS() {
@@ -348,13 +390,6 @@ export class LandmarksAndDams {
     }
     g.add(sailGroup);
 
-    const sign = new THREE.Mesh(
-      new THREE.PlaneGeometry(19, 4.4),
-      new THREE.MeshBasicMaterial({ map: createNeonSignTexture('CẦU TRẦN THỊ LÝ', '#260814', '#fb7185'), side: THREE.DoubleSide })
-    );
-    sign.position.set(-95, yDeck + 8.5, 1244);
-    sign.rotation.y = -Math.PI / 2;
-    g.add(sign);
   }
 
   _buildAdminCenterRealGPS() {
@@ -536,6 +571,7 @@ export class LandmarksAndDams {
       const hue = 0.09 + 0.05 * Math.sin(elapsed * 0.65);
       this.dragonLedMat.emissive.setHSL(((hue % 1) + 1) % 1, 0.95, 0.54);
       this.dragonLedMat.emissiveIntensity = this.map.atmosphere === 'night' ? 1.8 : 0.45;
+      if (this.bridgeLampMat) this.bridgeLampMat.emissiveIntensity = this.map.atmosphere === 'night' ? 2.4 : 0.15;
     }
 
     // Dragon Fire Show

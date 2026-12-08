@@ -844,6 +844,7 @@ export function createVehicleMesh(kind, colorHex, index = 0) {
         seatDriver(near, createDriverSilhouette(), chosenBrand);
         attachVietnamPlates(near, vietnamPlateNumber(index + 1), {
           height: (chosenBrand.plateY ?? -0.15) - chosenBrand.groundOffsetY,
+          frontHeight: chosenBrand.procedural === 'truck' ? 0.72 : null,
           scale: chosenBrand.plateScale ?? 1,
         });
         group.add(built.holder);
@@ -1453,6 +1454,19 @@ export class TrafficAndPoliceSystem {
     }
   }
 
+  /** After a teleport or car change: no wanted level, no reward, no cruiser left on the player's tail. */
+  resetPursuit() {
+    const prev = this.wantedStars;
+    this.wantedStars = 0;
+    this.heatPoints = 0;
+    this.evadeTimer = 0;
+    this.isEvading = false;
+    this.playerBumpTimer = 0;
+    this._clearRoadblock();
+    for (const p of this.policePool) if (p.active) this._parkUnit(p, true);
+    if (prev > 0 && this.onWantedChanged) this.onWantedChanged(0, false);
+  }
+
   onPlayerCollision(impactSpeed, hitBody) {
     if (impactSpeed < 6.0) return;
     const hitPolice = this.policePool.some((p) => p.body === hitBody);
@@ -1592,7 +1606,7 @@ export class TrafficAndPoliceSystem {
     if (this.playerBumpTimer > 0) {
       this.playerBumpTimer -= dt;
       const b = this.playerBody;
-      if (b.velocity.y > 1.2) b.velocity.y = 1.2;
+      if (b.velocity.y > 0.6) b.velocity.y = 0.6;
       b.angularVelocity.x *= 0.6;
       b.angularVelocity.z *= 0.6;
     }

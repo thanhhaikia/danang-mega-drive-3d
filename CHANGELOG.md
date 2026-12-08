@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.6.0 – PR #5 (bổ sung nghiệm thu)
+
+### Vật lý
+- Thời gian trò chơi không chạy nhanh hơn 2 bước con `1/60 s` của `world.step`; code không có giới hạn FPS nào, tốc độ khung hình chỉ phụ thuộc máy.
+- Teleport, đổi xe và phím R: vận tốc và vận tốc góc về 0, xe dựng thẳng đúng hướng, độ bền 100 %, mức truy nã 0, xe CSGT đang đuổi được thu hồi. Game không ghi gì vào `localStorage`.
+- Biển báo đổ từ 1 km/h; xe mất 3–13 % tốc độ theo tốc độ va chạm.
+- Sau khi chạm xe AI, vận tốc đứng của xe người chơi bị chặn ở 0,6 m/s.
+- Test headless thêm 2 mục: "biển đổ khi chạm chậm" và "teleport/đổi xe reset xe".
+
+### Xe và camera
+- Kia K200: bỏ mảng hồng trên cabin/đuôi và decal chữ ngược trên cửa; biển trước nâng lên che biển gốc; camera nắp capo đặt trước cabin.
+- Camera đuôi xe rút lại gần khi nhà/tường chắn giữa camera và xe.
+- VF 5/6/7/8 vẫn dùng thân VF 9 (không còn dáng G-Wagen hay logo Mercedes); chưa có model VF 8 riêng.
+
+### Cầu Rồng, bản đồ, POI
+- Cầu Rồng: thêm đuôi rồng phía tây, 42 cột đèn trên cầu; bỏ 3 biển tên lơ lửng trên Cầu Rồng, Cầu Sông Hàn, Cầu Trần Thị Lý.
+- `public/gis/danang_pois.json`: 26 địa điểm theo tọa độ OpenStreetMap (Nominatim) và 19 đoạn Đường 2 Tháng 9; vẽ trên bản đồ GPS và minimap.
+- Minimap: QL1A có viền, nền cam và nhãn "QL1A".
+
 ## v0.6.0 – PR #5
 
 ### Hiệu năng và vật lý

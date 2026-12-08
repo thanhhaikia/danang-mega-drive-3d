@@ -99,6 +99,7 @@ const hud = new GpsMapAndTouchHUD({
   onFirstInteraction: () => audio.unlock(),
   onSelectCarBrand: (brandId) => {
     const spec = playerCar.selectCarBrand(brandId);
+    trafficSystem.resetPursuit();
     hud.showBanner(`ĐÃ CHỌN XE: ${spec.name} (${spec.plate})`, '#facc15');
   },
   onQualityChange: (profile) => applyQualityProfile(profile),
@@ -154,6 +155,7 @@ const hud = new GpsMapAndTouchHUD({
     const region = REGIONS.find((r) => r.id === regionId);
     if (!region) return;
     playerCar.teleportTo(region.spawn.x, region.spawn.y + 0.4, region.spawn.z, region.spawn.yaw);
+    trafficSystem.resetPursuit();
     activeGpsRegion = null;
     activeGpsPath = [];
     gpsBeacon.visible = false;
@@ -348,9 +350,12 @@ function simulate(rawDt, input) {
 
 function teleportPlayer(x, z, yaw = 0) {
   playerCar.teleportTo(x, mapBuilder.getElevationAt(x, z) + 0.9, z, yaw);
+  trafficSystem.resetPursuit();
   mapBuilder.updateChunks(playerCar.chassisBody.position);
   mapBuilder.update(0, elapsed, playerCar.chassisBody.position);
 }
+
+playerCar.cameraBlocked = (x, z) => Boolean(mapBuilder.streetColliders?.wallHit(x, z, 0.3));
 
 const qa = new QaOverlay({
   renderer,

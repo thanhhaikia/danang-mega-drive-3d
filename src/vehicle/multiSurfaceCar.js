@@ -279,6 +279,15 @@ export class MultiSurfaceCar {
     const spec = CAR_BRANDS.find((b) => b.id === brandId) || CAR_BRANDS[0];
     this.currentBrand = spec;
     this.paintIndex = 0;
+    if (this.chassisBody) {
+      // A new car starts at rest, upright on its current heading and undamaged
+      const b = this.chassisBody;
+      const yaw = Math.atan2(-2 * (b.quaternion.x * b.quaternion.z - b.quaternion.w * b.quaternion.y), 1 - 2 * (b.quaternion.y * b.quaternion.y + b.quaternion.z * b.quaternion.z));
+      b.velocity.set(0, 0, 0);
+      b.angularVelocity.set(0, 0, 0);
+      b.quaternion.setFromEuler(0, yaw, 0);
+      this.health = 100;
+    }
     const myToken = ++this.loadToken;
 
     if (spec.isScooter) {
@@ -384,7 +393,7 @@ export class MultiSurfaceCar {
           const truck = driverClassFor(spec, built.dimensions) === 'truck';
           attachVietnamPlates(this.activeModelHolder, spec.plate, {
             height: (spec.plateY ?? (spec.id === 'mercedes' ? -0.18 : -0.15)) - modelSpec.groundOffsetY,
-            frontHeight: truck ? 0.62 : null,
+            frontHeight: truck ? 0.72 : null,
             scale: spec.plateScale ?? 1,
           });
         }
@@ -474,6 +483,7 @@ export class MultiSurfaceCar {
     this.chassisBody.force.set(0, 0, 0);
     this.chassisBody.torque.set(0, 0, 0);
     this.chassisBody.aabbNeedsUpdate = true;
+    this.health = 100;
     // Wheel contacts belong to the old place; the anti-roll bar would lever on them
     for (const w of this.vehicle.wheelInfos) w.isInContact = false;
     this.lastSkidPos = [null, null];
@@ -794,8 +804,9 @@ export class MultiSurfaceCar {
 
     if (this.cameraMode === 2) {
       desiredPos = new THREE.Vector3(pos.x, pos.y, pos.z)
-        .addScaledVector(fwdV, isScooter ? 0.15 : 0.3)
-        .add(new THREE.Vector3(0, isSuv ? 1.35 : isScooter ? 1.02 : 0.92, 0));
+        // Cab-over truck: the bonnet view sits on the nose, ahead of the cab, not inside the load bed
+        .addScaledVector(fwdV, isTruck ? brand.lengthMeters * 0.5 - 0.1 : isScooter ? 0.15 : 0.3)
+        .add(new THREE.Vector3(0, isTruck ? 1.45 : isSuv ? 1.35 : isScooter ? 1.02 : 0.92, 0));
       desiredLook = new THREE.Vector3(pos.x, pos.y, pos.z)
         .addScaledVector(fwdV, 24)
         .add(new THREE.Vector3(0, isSuv ? 1.15 : isScooter ? 0.9 : 0.78, 0));
@@ -815,6 +826,17 @@ export class MultiSurfaceCar {
         const velDir = new THREE.Vector3(vel.x / speedHoriz, 0, vel.z / speedHoriz);
         followDir.lerp(velDir, 0.28).normalize();
       }
+      // A house, trunk or pole between car and camera: pull the camera in front of it
+      if (this.cameraBlocked) {
+        for (let d = 1.8; d <= dist; d += 0.45) {
+          if (this.cameraBlocked(pos.x - followDir.x * d, pos.z - followDir.z * d)) {
+            const pulled = Math.max(1.8, d - 0.6);
+            height += (dist - pulled) * 0.22;
+            dist = pulled;
+            break;
+          }
+        }
+      }
       desiredPos = new THREE.Vector3(pos.x, pos.y, pos.z)
         .addScaledVector(followDir, -dist)
         .add(new THREE.Vector3(0, height, 0));
@@ -825,7 +847,7 @@ export class MultiSurfaceCar {
       // Clamp max spring stretch so high-speed Nitro never shrinks the car on screen
       const carVec = new THREE.Vector3(pos.x, pos.y + height * 0.6, pos.z);
       const offsetFromCar = this.camPos.clone().sub(carVec);
-      const maxCamDist = dist + 1.1;
+      const maxCamDist = Math.hypot(dist, height * 0.4) + 1.1;
       if (offsetFromCar.length() > maxCamDist) {
         offsetFromCar.setLength(maxCamDist);
         this.camPos.copy(carVec).add(offsetFromCar);

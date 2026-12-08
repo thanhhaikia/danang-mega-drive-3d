@@ -2,7 +2,8 @@ import * as THREE from 'three';
 
 const GRID = 16;
 const NEAR = 45; // only signs this close to the player are tested for collision
-const BREAK_SPEED = 15 / 3.6; // m/s: faster than this the sign is knocked over
+const BREAK_SPEED = 1 / 3.6; // m/s: faster than this the sign is knocked over
+const FULL_LOSS_SPEED = 15 / 3.6; // m/s: from here up the car loses the full 13 %
 const RESTORE_DIST = 180;
 const FALL_ANGLE = 1.42;
 
@@ -43,7 +44,7 @@ function signGeometry() {
 /**
  * Roadside traffic signs: one InstancedMesh per cell sharing one geometry and one atlas material.
  * Signs are not rigid bodies. Those within 45 m of the player are tested against the car: above
- * 15 km/h a sign is knocked flat and the car loses a little speed; below that it blocks the car.
+ * 1 km/h a sign is knocked flat and the car loses 3–13 % of its speed; below that it blocks the car.
  */
 export class SignField {
   constructor(group, cells, atlas, tiles) {
@@ -159,8 +160,9 @@ export class SignField {
           const speed = Math.hypot(v.x, v.z);
           if (speed >= BREAK_SPEED) {
             this._knock(sign, v.x / speed, v.z / speed);
-            v.x *= 0.87;
-            v.z *= 0.87;
+            const keep = 0.97 - 0.1 * Math.min(1, speed / FULL_LOSS_SPEED);
+            v.x *= keep;
+            v.z *= keep;
             this.onHit?.(speed, true);
             continue;
           }
