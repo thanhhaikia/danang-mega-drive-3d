@@ -8,7 +8,7 @@ const FALL_ANGLE = 1.42;
 
 const tileOffset = (tile) => [(tile % 4) / 4, -Math.floor(tile / 4) / 4];
 
-/** Sign face (front + grey back) on a galvanised post, built around the origin facing +Z. */
+/** Sign face (front + grey back) on a galvanised post, built around the origin; the face is read from -Z. */
 function signGeometry() {
   const pos = [];
   const nor = [];
@@ -26,8 +26,8 @@ function signGeometry() {
     idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
   };
   // Faces use atlas tile 0 and are shifted to their own tile per instance
-  quad(0, 2.35, 0.04, -1, 0, 0, 1, 0.36, 0.36, 0, 0.75, 0.25, 0.25, 0);
-  quad(0, 2.35, 0.025, 1, 0, 0, -1, 0.36, 0.36, 0, 0.75, 0.25, 0.25, 1);
+  quad(0, 2.35, 0.04, -1, 0, 0, -1, 0.36, 0.36, 0, 0.75, 0.25, 0.25, 0);
+  quad(0, 2.35, 0.025, 1, 0, 0, 1, 0.36, 0.36, 0, 0.75, 0.25, 0.25, 1);
   for (const [px, pz] of [[0, 1], [0, -1], [1, 0], [-1, 0]]) {
     quad(px * 0.035, 1.3, pz * 0.035, pz, -px, px, pz, 0.035, 1.3, 0.75, 0.25, 0.25, 0.25, 2);
   }
