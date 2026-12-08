@@ -548,7 +548,7 @@ export class MergedMapBuilder {
   }
 
   _buildMaterials() {
-    // Fine-grained CC0 asphalt (Poly Haven clean_asphalt) projected in world space, 4 m per tile
+    // Fine-grained CC0 asphalt (Poly Haven clean_asphalt) projected in world space, 2.4 m per tile (finer grain, less blotchy)
     this.roadMat = new THREE.MeshStandardMaterial({
       ...getPbrMaps('roadasphalt'),
       color: 0xd8d8d8,
@@ -557,7 +557,7 @@ export class MergedMapBuilder {
       normalScale: new THREE.Vector2(0.6, 0.6),
       envMapIntensity: 0.35,
     });
-    applyWorldSpaceUv(this.roadMat, 4);
+    applyWorldSpaceUv(this.roadMat, 2.4);
 
     this.buildingMat = new THREE.MeshStandardMaterial({
       map: this.textures.facadeMap,

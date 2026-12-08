@@ -300,6 +300,7 @@ export class MultiSurfaceCar {
       this.paintMaterials = [builtScooter.paintMat];
       this.chassisGroup.add(this.activeModelHolder);
 
+      this.modelReady = true;
       this.fallbackGroup.visible = false;
       if (this.plateMesh) this.plateMesh.visible = false;
       if (this.shadowPlane) this.shadowPlane.scale.set(0.42, 0.34, 1);
@@ -320,13 +321,17 @@ export class MultiSurfaceCar {
 
     // Update fallback silhouette & license plate immediately (keep physics mass constant to avoid cannon-es shapeOffset drift!)
     this.fallbackMat.color.setHex(spec.defaultColor);
-    this.fallbackGroup.visible = true;
+    // The box stand-in is shown only if the model fails; while it loads the previous body stays
+    this.fallbackGroup.visible = false;
+    this.modelReady = false;
     if (this.plateMesh) {
       this.plateMesh.visible = true;
       this.plateMesh.material.map = createLicensePlateTexture(spec.plate);
       this.plateMesh.material.needsUpdate = true;
       this.plateMesh.position.x = -spec.lengthMeters * 0.5 + 0.06;
-      this.plateMesh.position.y = spec.id === 'mercedes' || spec.fallbackId === 'mercedes' ? -0.18 : -0.15;
+      this.plateMesh.position.y = spec.plateY ?? (spec.id === 'mercedes' ? -0.18 : -0.15);
+      // Models with a plate baked into their texture get ours sized to cover it
+      this.plateMesh.scale.setScalar(spec.plateScale ?? 1);
     }
 
     if (spec.procedural && !hasLineupModel(spec.id)) {
@@ -344,6 +349,7 @@ export class MultiSurfaceCar {
       this.paintMaterials = paintMat ? [paintMat] : [];
       this.chassisGroup.add(holder);
       this.fallbackGroup.visible = false;
+      this.modelReady = true;
       return spec;
     }
 
@@ -400,9 +406,12 @@ export class MultiSurfaceCar {
 
         this.chassisGroup.add(this.activeModelHolder);
         this.fallbackGroup.visible = false;
+        this.modelReady = true;
       })
       .catch((err) => {
+        if (myToken !== this.loadToken) return;
         console.warn('Car GLB load error:', spec.url, err);
+        if (!this.activeModelHolder) this.fallbackGroup.visible = true;
       });
 
     return spec;

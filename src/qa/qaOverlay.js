@@ -124,17 +124,21 @@ export class QaOverlay {
       y: p.y,
       z: p.z,
       yawDeg: this.headingDeg(),
+      car: this.playerCar.currentBrand?.id,
+      carModelReady: !!this.playerCar.modelReady,
+      teleports: QA_SPOTS.map((q, i) => ({ ...q, key: i + 1 })),
     };
   }
 
   update(rawDt, stepMs) {
     this.frameMs += (rawDt * 1000 - this.frameMs) * 0.08;
     this.stepMs += (stepMs - this.stepMs) * 0.08;
-    if (!this.visible) return;
     this.refresh -= rawDt;
     if (this.refresh > 0) return;
     this.refresh = 0.2;
     const s = this.collectStats();
+    window.__QA_STATS__ = s; // plain JSON for headless test drivers
+    if (!this.visible) return;
     this.el.textContent = [
       `Danang Mega Drive 3D v${s.version}+${s.sha}`,
       `FPS ${s.fps.toFixed(1)}   khung ${s.frameMs.toFixed(1)} ms   vật lý ${s.stepMs.toFixed(2)} ms/bước`,

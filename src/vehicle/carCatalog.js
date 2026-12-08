@@ -280,12 +280,15 @@ export function hasLineupModel(id) {
 /** Resolves which GLB + normalization spec to use for a catalog entry. */
 export async function loadCarModelForSpec(spec) {
   const manifest = await getLineupManifest();
-  if (manifest.ids.has(spec.id)) {
-    const o = manifest.overrides[spec.id] || {};
+  // `bodyFrom`: no GLB of its own yet, so it wears a sibling model of the same brand, rescaled
+  const bodyId = manifest.ids.has(spec.id) ? spec.id : manifest.ids.has(spec.bodyFrom) ? spec.bodyFrom : null;
+  if (bodyId) {
+    const o = manifest.overrides[bodyId] || {};
     // Node hints and refSpan belong to the old body; the lineup GLB is scaled by its real length
     const own = {
       ...spec,
-      url: `/models/lineup/${spec.id}.glb`,
+      url: `/models/lineup/${bodyId}.glb`,
+      isPlaceholder: bodyId !== spec.id,
       refSpan: undefined,
       frontHint: undefined,
       rearHint: undefined,

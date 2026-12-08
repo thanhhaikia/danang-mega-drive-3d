@@ -382,6 +382,7 @@ export class RealStreetFurniture {
   }
 
   _plantTrees(spots) {
+    this._buildPlanters(spots);
     const species = {
       // Shade trees along avenues (bàng / sao đen scale), smaller alley trees, ornamental median trees
       street: [
@@ -412,6 +413,29 @@ export class RealStreetFurniture {
         );
       });
     }
+  }
+
+  /** Square tree pits: a raised concrete rim around dark soil, aligned with the kerb. */
+  _buildPlanters(spots) {
+    const rim = new THREE.BoxGeometry(1, 0.1, 1);
+    const soil = new THREE.BoxGeometry(0.8, 0.12, 0.8);
+    const soilMat = new THREE.MeshStandardMaterial({ color: 0x4a3a2a, roughness: 1 });
+    this._instance(
+      spots.filter((s) => s.kind !== 'median'),
+      [
+        [rim, this.concreteMat, false],
+        [soil, soilMat, false],
+      ],
+      (s, d) => {
+        const size = s.kind === 'street' ? 1.05 : 0.72;
+        d.position.set(s.x, 0.19, s.z);
+        d.rotation.set(0, s.yaw || 0, 0);
+        d.scale.set(size, 1, size);
+        return null;
+      },
+      160,
+      false
+    );
   }
 
   _plantHedges(spots) {

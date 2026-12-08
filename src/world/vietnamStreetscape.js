@@ -866,32 +866,41 @@ export class VietnamStreetscape {
   _buildDirectionBoards(net) {
     const { dirBoards, steelMat } = this._dirBoards;
     for (const b of dirBoards) {
-      // The post stands behind the kerb; the panel hangs over the carriageway on a gantry arm
+      // The post stands behind the nearest kerb; the panel hangs towards the road on a gantry arm
       let px = b.x;
       let pz = b.z;
-      let reach = 0;
       if (net?.roadAt(px, pz)) {
-        for (const side of [1, -1]) {
-          let d = 0.5;
-          while (d < 16 && net.roadAt(b.x, b.z + side * d)) d += 0.5;
-          if (d < 16 && (reach === 0 || d < Math.abs(reach))) reach = side * (d + 0.9);
+        search: for (let r = 1; r <= 40; r += 0.5) {
+          for (let k = 0; k < 24; k++) {
+            const a = (k / 24) * Math.PI * 2;
+            const x = b.x + Math.cos(a) * r;
+            const z = b.z + Math.sin(a) * r;
+            if (net.roadAt(x, z) || net.roadAt(b.x + Math.cos(a) * (r + 0.9), b.z + Math.sin(a) * (r + 0.9))) continue;
+            px = b.x + Math.cos(a) * (r + 0.6);
+            pz = b.z + Math.sin(a) * (r + 0.6);
+            break search;
+          }
         }
-        pz = b.z + reach;
       }
+      const dist = Math.hypot(b.x - px, b.z - pz);
+      const armLen = Math.min(6, dist);
+      const ux = dist > 0 ? (b.x - px) / dist : 0;
+      const uz = dist > 0 ? (b.z - pz) / dist : 0;
       const g = new THREE.Group();
       g.position.set(px, 0, pz);
-      g.rotation.y = b.yaw;
-      // Board local X runs along world Z for these yaws; the arm points back towards the road
-      const armDir = Math.sign(Math.sin(b.yaw)) * Math.sign(reach || 1) * -1;
-      const armLen = Math.min(6.5, Math.abs(reach) * 0.5 + 2.6);
 
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.16, 6.6, 10), steelMat);
-      post.position.set(0, 3.3, 0);
-      const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, armLen, 8), steelMat);
-      arm.rotation.z = Math.PI / 2;
-      arm.position.set((armDir * armLen) / 2, 6.3, 0);
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.16, 6.8, 10), steelMat);
+      post.position.y = 3.4;
       const base = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.12, 10), steelMat);
       base.position.y = 0.22;
+      g.add(post, base);
+      if (armLen > 0.5) {
+        const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, armLen, 8), steelMat);
+        arm.rotation.z = Math.PI / 2;
+        arm.rotation.y = Math.atan2(-uz, ux);
+        arm.position.set((ux * armLen) / 2, 6.6, (uz * armLen) / 2);
+        g.add(arm);
+      }
       const panel = new THREE.Mesh(
         new THREE.PlaneGeometry(4.4, 1.65),
         new THREE.MeshBasicMaterial({
@@ -899,8 +908,9 @@ export class VietnamStreetscape {
           side: THREE.DoubleSide,
         })
       );
-      panel.position.set(armDir * (armLen - 2.2), 5.6, 0.1);
-      g.add(post, arm, base, panel);
+      panel.rotation.y = b.yaw;
+      panel.position.set(ux * armLen, 5.75, uz * armLen);
+      g.add(panel);
       this.group.add(g);
       this.map.extraPosts.push([px, pz]);
     }
@@ -1220,12 +1230,10 @@ export class VietnamStreetscape {
       }
     }
     for (const ped of this.pedestrians) {
-      // QL1A walkers keep their verge; everyone else moves to the sidewalks
-      if (ped.z0 < 1500) {
-        ped.pooled = true;
-        ped.parked = true;
-        ped.root.visible = false;
-      }
+      // Every walker joins the sidewalk pool; the old hand-placed routes crossed the carriageway
+      ped.pooled = true;
+      ped.parked = true;
+      ped.root.visible = false;
     }
   }
 
