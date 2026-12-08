@@ -1,0 +1,1741 @@
+import * as THREE from 'three';
+import * as CANNON from 'cannon-es';
+import {
+  COLLISION_GROUPS,
+  DEOLE_WAYPOINTS,
+  GARAGE_NORTH_POS,
+  GARAGE_POS,
+  getHanRiverEdges,
+} from '../world/mergedMapBuilder.js';
+import {
+  createCarDriverFigure,
+  createVietnameseScooterMesh,
+} from '../vehicle/vietnamScooters.js';
+import {
+  buildNormalizedCarInstance,
+  CAR_BRANDS,
+  loadCarGltf,
+} from '../vehicle/carCatalog.js';
+
+// Real Đà Nẵng GPS traffic loops + QL1A Núi Thành two-way highway corridor
+const TRAFFIC_LOOPS = [
+  // 0: Cầu Rồng <-> Trần Hưng Đạo <-> Cầu Sông Hàn <-> Bạch Đằng
+  [
+    [-365, 8],
+    [435, -18],
+    [265, -1264],
+    [-325, -1188],
+  ],
+  // 1: Cầu Rồng <-> Võ Văn Kiệt <-> Võ Nguyên Giáp (Mỹ Khê) <-> Phạm Văn Đồng <-> Cầu Sông Hàn <-> Bạch Đằng
+  [
+    [-365, 10],
+    [1860, -88],
+    [1835, -1030],
+    [262, -1266],
+    [-325, -1188],
+  ],
+  // 2: Cầu Trần Thị Lý <-> Nguyễn Văn Thoại <-> Võ Nguyên Giáp <-> Võ Văn Kiệt <-> Cầu Rồng <-> Đường 2 Tháng 9
+  [
+    [-165, 1254],
+    [665, 1136],
+    [2210, 960],
+    [1865, -88],
+    [435, -18],
+    [-365, 8],
+    [-465, 680],
+  ],
+  // 3: Trục Nguyễn Văn Linh (Sân bay <-> Cầu Rồng <-> Hải Châu)
+  [
+    [-1360, 50],
+    [-370, 12],
+    [-345, -1180],
+    [-940, -1105],
+  ],
+  // 4: Cung Đèo Bán Đảo Sơn Trà – Hoàng Sa (truck & touge loop)
+  [
+    ...DEOLE_WAYPOINTS.map((p) => [p.x, p.z]),
+    [1840, -1760],
+    [1860, -1030],
+  ],
+  // 5: Bạch Đằng <-> Trung Tâm Hành Chính <-> Lê Duẩn
+  [
+    [-330, -1690],
+    [-325, -1188],
+    [-375, -260],
+    [-610, -580],
+  ],
+  // 6: QL1A Núi Thành – Nhà Nghỉ Thanh Thảo Two-Way Divided Highway
+  [
+    [-1495, 1856.0],
+    [-325, 1856.0],
+    [-325, 1844.0],
+    [-1495, 1844.0],
+  ],
+];
+
+let sharedSedanBodyGeo = null;
+let sharedSedanCabinGeo = null;
+let sharedWheelTireGeo = null;
+let sharedWheelRimGeo = null;
+let cachedCsgtSideTex = null;
+let cachedCsgtHoodTex = null;
+let cachedStrobeGlowTex = null;
+
+function getStrobeGlowTexture() {
+  if (!cachedStrobeGlowTex) {
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 128;
+    const ctx = c.getContext('2d');
+    const g = ctx.createRadialGradient(64, 64, 2, 64, 64, 62);
+    g.addColorStop(0, 'rgba(255, 255, 255, 1.0)');
+    g.addColorStop(0.22, 'rgba(255, 255, 255, 0.85)');
+    g.addColorStop(0.55, 'rgba(255, 255, 255, 0.24)');
+    g.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 128, 128);
+    cachedStrobeGlowTex = new THREE.CanvasTexture(c);
+  }
+  return cachedStrobeGlowTex;
+}
+
+function createPlateTexture(text = '43A-686.86', bg = '#f8fafc', fg = '#0f172a') {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 64;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, 256, 64);
+  ctx.strokeStyle = fg;
+  ctx.lineWidth = 5;
+  ctx.strokeRect(3, 3, 250, 58);
+  ctx.fillStyle = fg;
+  ctx.font = 'bold 33px "Segoe UI", Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, 128, 34);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Authentic Bộ Công An Việt Nam CSGT Reflective Ocean-Blue & Red-Gold Door Stripe:
+ *   - Reflective Ocean Blue band (#1d4ed8) + Red/Yellow top trim
+ *   - White reflective "CẢNH SÁT GIAO THÔNG" + "TRAFFIC [Phù hiệu CSGT] POLICE"
+ */
+function getCsgtSideLiveryTexture() {
+  if (!cachedCsgtSideTex) {
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 128;
+    const ctx = c.getContext('2d');
+    ctx.clearRect(0, 0, 512, 128);
+
+    // Top Red & Gold trim + main Ocean Blue reflective CSGT band (per Ministry of Public Security regulation!)
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(6, 16, 500, 10);
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(6, 26, 500, 6);
+    ctx.fillStyle = '#1e40af';
+    ctx.fillRect(6, 32, 500, 58);
+    ctx.fillStyle = '#1d4ed8';
+    ctx.fillRect(6, 36, 500, 50);
+
+    // CSGT Emblem Shield on front door section
+    ctx.beginPath();
+    ctx.arc(54, 61, 24, 0, Math.PI * 2);
+    ctx.fillStyle = '#dc2626';
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#fde047';
+    ctx.stroke();
+    ctx.fillStyle = '#fde047';
+    ctx.font = 'bold 22px "Segoe UI", Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('★', 54, 68);
+
+    // White reflective "CẢNH SÁT GIAO THÔNG"
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 28px "Segoe UI", Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('CẢNH SÁT GIAO THÔNG', 292, 68);
+
+    // Lower door "TRAFFIC • POLICE" blue lettering on white body
+    ctx.fillStyle = '#1e40af';
+    ctx.font = 'bold 18px "Segoe UI", Arial, sans-serif';
+    ctx.fillText('TRAFFIC  ★  POLICE', 292, 113);
+
+    cachedCsgtSideTex = new THREE.CanvasTexture(c);
+    cachedCsgtSideTex.colorSpace = THREE.SRGBColorSpace;
+  }
+  return cachedCsgtSideTex;
+}
+
+function getCsgtHoodTexture() {
+  if (!cachedCsgtHoodTex) {
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 160;
+    const ctx = c.getContext('2d');
+    ctx.clearRect(0, 0, 256, 160);
+
+    ctx.fillStyle = '#dc2626';
+    ctx.beginPath();
+    ctx.moveTo(128, 12);
+    ctx.lineTo(216, 44);
+    ctx.lineTo(192, 140);
+    ctx.lineTo(64, 140);
+    ctx.lineTo(40, 44);
+    ctx.closePath();
+    ctx.fill();
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = '#fde047';
+    ctx.stroke();
+
+    ctx.fillStyle = '#fde047';
+    ctx.font = 'bold 34px "Segoe UI", Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('★', 128, 66);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 28px "Segoe UI", Arial, sans-serif';
+    ctx.fillText('CSGT', 128, 114);
+
+    cachedCsgtHoodTex = new THREE.CanvasTexture(c);
+    cachedCsgtHoodTex.colorSpace = THREE.SRGBColorSpace;
+  }
+  return cachedCsgtHoodTex;
+}
+
+function createBusLedTexture(text = 'ĐÀ NẴNG • NÚI THÀNH • TAM KỲ') {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 64;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#090d16';
+  ctx.fillRect(0, 0, 512, 64);
+  ctx.fillStyle = '#facc15';
+  ctx.font = 'bold 30px "Segoe UI", Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, 256, 33);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Builds an authentic Vietnamese CSGT TBD-2000 Low-Profile Polycarbonate LED Roof Lightbar
+ * whose rubber gutter feet sit at local y = 0 (so placing at exact raycasted roofY leaves ZERO gap!):
+ *  - Matte black gutter-clamp feet & brushed aluminum rail
+ *  - Chrome central slatted siren horn speaker ("Loa còi hú CSGT")
+ *  - Translucent polycarbonate outer domes enclosing 8 internal Red & Blue LED reflector modules
+ *  - Additive optical lens-flare corona sprites for realistic blinding strobe flashes
+ */
+export function createAuthenticCsgtLightbar(barSpanZ = 1.08) {
+  const barGroup = new THREE.Group();
+
+  const rubberMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.85 });
+  const aluMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.88, roughness: 0.2 });
+  const speakerMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.75, roughness: 0.28 });
+
+  const clearRedShellMat = new THREE.MeshPhysicalMaterial({
+    color: 0xdc2626,
+    roughness: 0.06,
+    metalness: 0.05,
+    transparent: true,
+    opacity: 0.55,
+    clearcoat: 1.0,
+  });
+  const clearBlueShellMat = new THREE.MeshPhysicalMaterial({
+    color: 0x0284c7,
+    roughness: 0.06,
+    metalness: 0.05,
+    transparent: true,
+    opacity: 0.55,
+    clearcoat: 1.0,
+  });
+
+  const redEmitterMat = new THREE.MeshBasicMaterial({ color: 0xff1e1e });
+  const blueEmitterMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+
+  // 1. Gutter-clamp rubber mounting feet touching roof sheet metal (y = -0.01..+0.04)
+  const footOff = barSpanZ * 0.38;
+  for (const side of [-1, 1]) {
+    const foot = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.048, 0.07), rubberMat);
+    foot.position.set(0, 0.016, side * footOff);
+    const strap = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.06, 0.14), rubberMat);
+    strap.position.set(0, -0.005, side * (footOff + 0.05));
+    strap.rotation.x = -side * 0.35;
+    barGroup.add(foot, strap);
+  }
+
+  // 2. Slim brushed aluminum chassis base plate
+  const baseRail = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.022, barSpanZ), aluMat);
+  baseRail.position.set(0, 0.046, 0);
+  barGroup.add(baseRail);
+
+  // 3. Central Chrome/Graphite Siren Speaker Pod
+  const speaker = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.078, 0.18), speakerMat);
+  speaker.position.set(0, 0.088, 0);
+  const grille = new THREE.Mesh(new THREE.BoxGeometry(0.246, 0.052, 0.14), aluMat);
+  grille.position.set(0, 0.088, 0);
+  barGroup.add(speaker, grille);
+
+  // 4. Aerodynamic Curved Polycarbonate Outer Domes + 4 Internal LED Reflector Modules per wing!
+  const wingLen = (barSpanZ - 0.20) * 0.5;
+  const wingCenter = 0.10 + wingLen * 0.5;
+
+  const domeGeo = new THREE.CapsuleGeometry(0.038, Math.max(0.12, wingLen - 0.08), 6, 12);
+  domeGeo.rotateX(Math.PI / 2);
+  domeGeo.scale(2.8, 0.95, 1.0);
+
+  const redDome = new THREE.Mesh(domeGeo, clearRedShellMat);
+  redDome.position.set(0, 0.088, -wingCenter);
+  const blueDome = new THREE.Mesh(domeGeo, clearBlueShellMat);
+  blueDome.position.set(0, 0.088, wingCenter);
+  barGroup.add(redDome, blueDome);
+
+  const podGeo = new THREE.BoxGeometry(0.14, 0.042, wingLen * 0.20);
+  for (let k = 0; k < 4; k++) {
+    const frac = -0.36 + k * 0.24;
+    const rPod = new THREE.Mesh(podGeo, redEmitterMat);
+    rPod.position.set(0, 0.088, -wingCenter + frac * wingLen);
+    const bPod = new THREE.Mesh(podGeo, blueEmitterMat);
+    bPod.position.set(0, 0.088, wingCenter + frac * wingLen);
+    barGroup.add(rPod, bPod);
+  }
+
+  // 5. Additive Optical Strobe Corona Sprites (blinding camera-bloom look!)
+  const glowTex = getStrobeGlowTexture();
+  const redSpriteMat = new THREE.SpriteMaterial({
+    map: glowTex,
+    color: 0xff1a1a,
+    blending: THREE.AdditiveBlending,
+    transparent: true,
+    opacity: 0.9,
+    depthWrite: false,
+  });
+  const blueSpriteMat = new THREE.SpriteMaterial({
+    map: glowTex,
+    color: 0x0099ff,
+    blending: THREE.AdditiveBlending,
+    transparent: true,
+    opacity: 0.9,
+    depthWrite: false,
+  });
+
+  const redFlare = new THREE.Sprite(redSpriteMat);
+  redFlare.position.set(0, 0.11, -wingCenter);
+  redFlare.scale.set(0.85, 0.55, 1);
+
+  const blueFlare = new THREE.Sprite(blueSpriteMat);
+  blueFlare.position.set(0, 0.11, wingCenter);
+  blueFlare.scale.set(0.85, 0.55, 1);
+  barGroup.add(redFlare, blueFlare);
+
+  const lightBeacon = new THREE.PointLight(0x3b82f6, 0, 22, 1.6);
+  lightBeacon.position.set(0, 0.35, 0);
+  barGroup.add(lightBeacon);
+
+  return {
+    barGroup,
+    redEmitterMat,
+    blueEmitterMat,
+    redFlare,
+    blueFlare,
+    lightBeacon,
+  };
+}
+
+/**
+ * Raycasts onto any loaded 3D vehicle holder to clamp the CSGT roof lightbar, door stripes,
+ * hood emblem, and blue 43A license plates with 0.000m surface precision (NO floating parts!).
+ */
+export function attachRaycastClampedCsgtKit(
+  parentGroup,
+  carHolder,
+  unitIndex = 0,
+  hasBuiltInLightbar = false
+) {
+  parentGroup.updateMatrixWorld(true);
+  carHolder.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(carHolder);
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+
+  const meshes = [];
+  carHolder.traverse((c) => {
+    if (c.isMesh && c.visible) meshes.push(c);
+  });
+
+  const raycaster = new THREE.Raycaster();
+  const invParent = new THREE.Matrix4().copy(parentGroup.matrixWorld).invert();
+
+  const raycastLocal = (lx, ly, lz, dx, dy, dz) => {
+    const originWorld = new THREE.Vector3(lx, ly, lz).applyMatrix4(parentGroup.matrixWorld);
+    const dirWorld = new THREE.Vector3(dx, dy, dz).transformDirection(parentGroup.matrixWorld).normalize();
+    raycaster.set(originWorld, dirWorld);
+    const hits = raycaster.intersectObjects(meshes, false);
+    if (hits.length > 0) {
+      return hits[0].point.clone().applyMatrix4(invParent);
+    }
+    return null;
+  };
+
+  // 1. Exact Roof Height at roof center (x = center.x - 0.08, z = 0)
+  const roofHit = raycastLocal(center.x - 0.08, box.max.y + 1.5, 0, 0, -1, 0);
+  const exactRoofY = roofHit ? roofHit.y : box.max.y - 0.02;
+
+  // 2. Exact Door Skin Z at waist height (y = box.min.y + size.y * 0.40)
+  const doorSampleY = box.min.y + size.y * 0.40;
+  const doorHitR = raycastLocal(center.x + 0.05, doorSampleY, box.max.z + 1.5, 0, 0, -1);
+  const exactDoorZ = doorHitR ? Math.abs(doorHitR.z) : size.z * 0.47;
+
+  // 3. Exact Front & Rear Bumper X at license plate height (y = box.min.y + size.y * 0.28)
+  const bumperSampleY = box.min.y + size.y * 0.28;
+  const frontHit = raycastLocal(box.max.x + 1.5, bumperSampleY, 0, -1, 0, 0);
+  const rearHit = raycastLocal(box.min.x - 1.5, bumperSampleY, 0, 1, 0, 0);
+  const exactFrontX = frontHit ? frontHit.x : box.max.x;
+  const exactRearX = rearHit ? rearHit.x : box.min.x;
+
+  // 4. Exact Hood Surface Y at front hood (x = box.max.x * 0.62)
+  const hoodX = center.x + size.x * 0.30;
+  const hoodHit = raycastLocal(hoodX, box.max.y + 1.0, 0, 0, -1, 0);
+  const exactHoodY = hoodHit ? hoodHit.y : box.min.y + size.y * 0.56;
+
+  const kitGroup = new THREE.Group();
+
+  // Door "CẢNH SÁT GIAO THÔNG • TRAFFIC ★ POLICE" reflective stripes (flush 6mm off door skin!)
+  const sideMat = new THREE.MeshBasicMaterial({
+    map: getCsgtSideLiveryTexture(),
+    transparent: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+  });
+  const decalLen = Math.min(2.05, size.x * 0.44);
+  const decalL = new THREE.Mesh(new THREE.PlaneGeometry(decalLen, 0.38), sideMat);
+  decalL.position.set(center.x + 0.04, doorSampleY, -(exactDoorZ + 0.006));
+  decalL.rotation.y = Math.PI;
+  const decalR = new THREE.Mesh(new THREE.PlaneGeometry(decalLen, 0.38), sideMat);
+  decalR.position.set(center.x + 0.04, doorSampleY, exactDoorZ + 0.006);
+  kitGroup.add(decalL, decalR);
+
+  // Hood CSGT Shield Crest
+  const hoodDecal = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.64, 0.46),
+    new THREE.MeshBasicMaterial({
+      map: getCsgtHoodTexture(),
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+    })
+  );
+  hoodDecal.rotation.order = 'YXZ';
+  hoodDecal.rotation.y = Math.PI / 2;
+  hoodDecal.rotation.x = -Math.PI / 2 + 0.14;
+  hoodDecal.position.set(hoodX, exactHoodY + 0.008, 0);
+  kitGroup.add(hoodDecal);
+
+  // Blue Vietnamese Government CSGT License Plates ("43A-001.13") snapped flush onto bumpers!
+  const plateStr = `43A-00${(unitIndex % 7) + 1}.${13 + unitIndex * 11}`;
+  const bluePlateMat = new THREE.MeshBasicMaterial({
+    map: createPlateTexture(plateStr, '#1d4ed8', '#ffffff'),
+  });
+  const rearPlate = new THREE.Mesh(new THREE.PlaneGeometry(0.44, 0.11), bluePlateMat);
+  rearPlate.position.set(exactRearX - 0.008, bumperSampleY, 0);
+  rearPlate.rotation.y = -Math.PI / 2;
+  const frontPlate = new THREE.Mesh(new THREE.PlaneGeometry(0.44, 0.11), bluePlateMat);
+  frontPlate.position.set(exactFrontX + 0.008, bumperSampleY, 0);
+  frontPlate.rotation.y = Math.PI / 2;
+  kitGroup.add(rearPlate, frontPlate);
+
+  let lightRefs = null;
+  if (!hasBuiltInLightbar) {
+    const roofSpan = Math.min(1.12, size.z * 0.60);
+    lightRefs = createAuthenticCsgtLightbar(roofSpan);
+    lightRefs.barGroup.position.set(center.x - 0.08, exactRoofY - 0.005, 0);
+    kitGroup.add(lightRefs.barGroup);
+  }
+
+  parentGroup.add(kitGroup);
+  return { kitGroup, lightRefs };
+}
+
+function getSharedCarGeometries() {
+  if (!sharedSedanBodyGeo) {
+    const bodyShape = new THREE.Shape();
+    bodyShape.moveTo(-2.05, 0.24);
+    bodyShape.lineTo(-2.08, 0.58);
+    bodyShape.quadraticCurveTo(-2.05, 0.82, -1.78, 0.86);
+    bodyShape.lineTo(-1.32, 0.90);
+    bodyShape.lineTo(-0.78, 1.34);
+    bodyShape.quadraticCurveTo(-0.1, 1.40, 0.42, 1.35);
+    bodyShape.lineTo(1.02, 0.88);
+    bodyShape.quadraticCurveTo(1.62, 0.83, 1.98, 0.68);
+    bodyShape.quadraticCurveTo(2.12, 0.52, 2.08, 0.24);
+    bodyShape.lineTo(1.58, 0.22);
+    bodyShape.absarc(1.24, 0.28, 0.37, 0, Math.PI, false);
+    bodyShape.lineTo(-0.88, 0.22);
+    bodyShape.absarc(-1.25, 0.28, 0.37, 0, Math.PI, false);
+    bodyShape.lineTo(-2.05, 0.24);
+
+    sharedSedanBodyGeo = new THREE.ExtrudeGeometry(bodyShape, {
+      depth: 1.56,
+      bevelEnabled: true,
+      bevelThickness: 0.12,
+      bevelSize: 0.10,
+      bevelSegments: 3,
+      curveSegments: 12,
+    });
+    sharedSedanBodyGeo.translate(0, 0, -0.78);
+    sharedSedanBodyGeo.computeVertexNormals();
+
+    const glassShape = new THREE.Shape();
+    glassShape.moveTo(-1.22, 0.89);
+    glassShape.lineTo(-0.74, 1.31);
+    glassShape.quadraticCurveTo(-0.1, 1.36, 0.38, 1.31);
+    glassShape.lineTo(0.95, 0.88);
+    glassShape.closePath();
+
+    sharedSedanCabinGeo = new THREE.ExtrudeGeometry(glassShape, {
+      depth: 1.60,
+      bevelEnabled: true,
+      bevelThickness: 0.05,
+      bevelSize: 0.04,
+      bevelSegments: 2,
+    });
+    sharedSedanCabinGeo.translate(0, 0, -0.80);
+    sharedSedanCabinGeo.computeVertexNormals();
+
+    sharedWheelTireGeo = new THREE.CylinderGeometry(0.33, 0.33, 0.24, 16);
+    sharedWheelTireGeo.rotateX(Math.PI / 2);
+
+    sharedWheelRimGeo = new THREE.CylinderGeometry(0.21, 0.21, 0.255, 10);
+    sharedWheelRimGeo.rotateX(Math.PI / 2);
+  }
+  return {
+    bodyGeo: sharedSedanBodyGeo,
+    glassGeo: sharedSedanCabinGeo,
+    tireGeo: sharedWheelTireGeo,
+    rimGeo: sharedWheelRimGeo,
+  };
+}
+
+function createVehicleMesh(kind, colorHex, index = 0) {
+  const group = new THREE.Group();
+
+  // 1. Realistic 3D Vietnamese Scooters (Honda SH, Honda Lead, Vespa, VinFast Electric + Shipper Scooter GLB)
+  if (kind === 'moto') {
+    if (index % 5 === 4) {
+      // Authentic Photorealistic Scanned Asian Delivery Scooter (/models/asian_scooter.glb) + Rider!
+      const built = createVietnameseScooterMesh('honda_lead', colorHex, true, false);
+      loadCarGltf('/models/asian_scooter.glb')
+        .then((gltf) => {
+          const sc = gltf.scene.clone(true);
+          sc.rotation.y = Math.PI / 2;
+          sc.scale.setScalar(1.86);
+          sc.updateMatrixWorld(true);
+          const b = new THREE.Box3().setFromObject(sc);
+          const ctr = b.getCenter(new THREE.Vector3());
+          sc.position.set(-ctr.x, -b.min.y, -ctr.z);
+          // Hide base scooter shell, keep rider seated cleanly on scanned delivery scooter
+          built.group.children.forEach((ch, ci) => {
+            if (ci < 3) ch.visible = false;
+          });
+          built.group.add(sc);
+        })
+        .catch(() => {});
+      group.add(built.group);
+      return {
+        group,
+        frontWheel: built.frontWheel,
+        rearWheel: built.rearWheel,
+      };
+    }
+
+    const variants = ['honda_sh', 'honda_lead', 'vespa', 'vinfast'];
+    const variant = variants[index % variants.length];
+    const withPassenger = index % 2 === 0;
+    const customCol = index < 4 ? null : colorHex;
+    const built = createVietnameseScooterMesh(variant, customCol, true, withPassenger);
+    group.add(built.group);
+    return {
+      group,
+      frontWheel: built.frontWheel,
+      rearWheel: built.rearWheel,
+    };
+  }
+
+  // 2. Vietnamese Passenger Coach ("Xe Khách Phương Trang / Đà Nẵng - Tam Kỳ") with Driver & Passengers
+  if (kind === 'bus') {
+    const isFutaOrange = index % 2 === 0;
+    const bodyCol = isFutaOrange ? 0xea580c : 0x0284c7;
+    const busMat = new THREE.MeshPhysicalMaterial({
+      color: bodyCol,
+      metalness: 0.35,
+      roughness: 0.25,
+      clearcoat: 0.9,
+    });
+    const whiteStripeMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.35 });
+    const glassMat = new THREE.MeshPhysicalMaterial({
+      color: 0x0b1526,
+      metalness: 0.85,
+      roughness: 0.08,
+      transparent: true,
+      opacity: 0.60,
+    });
+
+    const lowerBody = new THREE.Mesh(new THREE.BoxGeometry(7.6, 1.35, 2.38), busMat);
+    lowerBody.position.set(0, 0.98, 0);
+    lowerBody.castShadow = true;
+    const beltStripe = new THREE.Mesh(new THREE.BoxGeometry(7.64, 0.28, 2.40), whiteStripeMat);
+    beltStripe.position.set(0, 1.52, 0);
+    const roofCap = new THREE.Mesh(new THREE.BoxGeometry(7.5, 0.34, 2.34), whiteStripeMat);
+    roofCap.position.set(0, 2.74, 0);
+    const acPod = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.22, 1.45), whiteStripeMat);
+    acPod.position.set(-0.4, 2.98, 0);
+    const windowBand = new THREE.Mesh(new THREE.BoxGeometry(7.45, 0.96, 2.34), glassMat);
+    windowBand.position.set(0, 2.12, 0);
+    group.add(lowerBody, beltStripe, roofCap, acPod, windowBand);
+
+    const driver = createCarDriverFigure(0xf8fafc);
+    driver.position.set(3.05, 1.25, -0.68);
+    group.add(driver);
+    const passCols = [0xef4444, 0x38bdf8, 0xfacc15, 0x10b981, 0xf472b6, 0xe2e8f0];
+    for (let p = 0; p < 6; p++) {
+      const pax = createCarDriverFigure(passCols[p]);
+      pax.position.set(1.8 - p * 0.95, 1.34, p % 2 === 0 ? -0.74 : 0.74);
+      group.add(pax);
+    }
+
+    const ledBoard = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.75, 0.24),
+      new THREE.MeshBasicMaterial({ map: createBusLedTexture() })
+    );
+    ledBoard.position.set(3.81, 2.52, 0);
+    ledBoard.rotation.y = Math.PI / 2;
+    const hl = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.22, 2.0), new THREE.MeshBasicMaterial({ color: 0xfef9c3 }));
+    hl.position.set(3.81, 0.68, 0);
+    const tl = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.26, 2.0), new THREE.MeshBasicMaterial({ color: 0xef4444 }));
+    tl.position.set(-3.81, 0.78, 0);
+    const busPlate = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.48, 0.13),
+      new THREE.MeshBasicMaterial({ map: createPlateTexture('43B-028.89', '#facc15', '#0f172a') })
+    );
+    busPlate.position.set(-3.82, 0.52, 0);
+    busPlate.rotation.y = -Math.PI / 2;
+    group.add(ledBoard, hl, tl, busPlate);
+
+    const wGeo = new THREE.CylinderGeometry(0.44, 0.44, 0.3, 14);
+    wGeo.rotateX(Math.PI / 2);
+    const rGeo = new THREE.CylinderGeometry(0.25, 0.25, 0.32, 8);
+    rGeo.rotateX(Math.PI / 2);
+    const wMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.85 });
+    const rMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.85, roughness: 0.2 });
+    for (const wx of [2.35, -2.15]) {
+      for (const wz of [-1.08, 1.08]) {
+        const w = new THREE.Mesh(wGeo, wMat);
+        w.position.set(wx, 0.44, wz);
+        const r = new THREE.Mesh(rGeo, rMat);
+        r.position.set(wx, 0.44, wz);
+        group.add(w, r);
+      }
+    }
+    return { group };
+  }
+
+  // 3. Trucks & Container Semis
+  if (kind === 'truck' || kind === 'semi') {
+    const isSemi = kind === 'semi';
+    const cabMat = new THREE.MeshPhysicalMaterial({
+      color: colorHex,
+      metalness: 0.45,
+      roughness: 0.3,
+      clearcoat: 0.7,
+    });
+    const cargoMat = new THREE.MeshStandardMaterial({ color: isSemi ? 0x1d4ed8 : 0x475569, roughness: 0.6 });
+    const glassMat = new THREE.MeshPhysicalMaterial({
+      color: 0x09111e,
+      metalness: 0.85,
+      roughness: 0.1,
+      transparent: true,
+      opacity: 0.58,
+    });
+
+    const cab = new THREE.Mesh(new THREE.BoxGeometry(2.05, 2.0, 2.2), cabMat);
+    cab.position.set(isSemi ? 2.6 : 1.7, 1.35, 0);
+    const windshield = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.78, 1.98), glassMat);
+    windshield.position.set(isSemi ? 3.62 : 2.72, 1.72, 0);
+    const cargo = new THREE.Mesh(
+      new THREE.BoxGeometry(isSemi ? 5.8 : 4.2, isSemi ? 2.45 : 1.75, 2.3),
+      cargoMat
+    );
+    cargo.position.set(isSemi ? -1.4 : -1.2, isSemi ? 1.58 : 1.22, 0);
+    group.add(cab, windshield, cargo);
+
+    const driver = createCarDriverFigure(0x0284c7);
+    driver.position.set(isSemi ? 2.95 : 2.05, 1.28, -0.52);
+    group.add(driver);
+
+    const wGeo = new THREE.CylinderGeometry(0.42, 0.42, 0.3, 14);
+    wGeo.rotateX(Math.PI / 2);
+    const rGeo = new THREE.CylinderGeometry(0.24, 0.24, 0.32, 8);
+    rGeo.rotateX(Math.PI / 2);
+    const wMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.85 });
+    const rMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.8, roughness: 0.25 });
+    for (const wx of [2.5, 0.4, -2.5]) {
+      for (const wz of [-1.05, 1.05]) {
+        const w = new THREE.Mesh(wGeo, wMat);
+        w.position.set(wx, 0.42, wz);
+        const r = new THREE.Mesh(rGeo, rMat);
+        r.position.set(wx, 0.42, wz);
+        group.add(w, r);
+      }
+    }
+    const hl = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.2, 1.7), new THREE.MeshBasicMaterial({ color: 0xfef9c3 }));
+    hl.position.set(isSemi ? 3.66 : 2.76, 0.75, 0);
+    const tl = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.2, 1.7), new THREE.MeshBasicMaterial({ color: 0xef4444 }));
+    tl.position.set(isSemi ? -4.32 : -3.32, 0.75, 0);
+    group.add(hl, tl);
+
+    let hazardMat = null;
+    if (kind === 'truck') {
+      hazardMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
+      const haz = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.2, 1.5), hazardMat);
+      haz.position.set(1.7, 2.45, 0);
+      group.add(haz);
+    }
+    return { group, hazardMat };
+  }
+
+  // 4. Realistic 3D Cars, Đà Nẵng Taxis, and Authentic Raycast-Clamped Vietnamese CSGT Police Cruisers!
+  const isPolice = kind === 'police';
+  const fallbackCarHolder = new THREE.Group();
+  const { bodyGeo, glassGeo, tireGeo, rimGeo } = getSharedCarGeometries();
+
+  const bodyMat = new THREE.MeshPhysicalMaterial({
+    color: isPolice ? 0xf8fafc : colorHex,
+    metalness: isPolice ? 0.35 : 0.72,
+    roughness: 0.18,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.06,
+  });
+  const glassMat = new THREE.MeshPhysicalMaterial({
+    color: 0x0b1628,
+    metalness: 0.88,
+    roughness: 0.06,
+  });
+  const trimMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.6 });
+
+  const bodyMesh = new THREE.Mesh(bodyGeo, bodyMat);
+  bodyMesh.castShadow = true;
+  const glassMesh = new THREE.Mesh(glassGeo, glassMat);
+  fallbackCarHolder.add(bodyMesh, glassMesh);
+
+  const grille = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.24, 1.08), trimMat);
+  grille.position.set(2.14, 0.44, 0);
+  fallbackCarHolder.add(grille);
+
+  const wheelMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.82 });
+  const rimMat = new THREE.MeshStandardMaterial({ color: 0xdbeafe, metalness: 0.88, roughness: 0.18 });
+  for (const [wx, wz] of [
+    [1.24, -0.84],
+    [1.24, 0.84],
+    [-1.25, -0.84],
+    [-1.25, 0.84],
+  ]) {
+    const tire = new THREE.Mesh(tireGeo, wheelMat);
+    tire.position.set(wx, 0.33, wz);
+    const rim = new THREE.Mesh(rimGeo, rimMat);
+    rim.position.set(wx, 0.33, wz);
+    fallbackCarHolder.add(tire, rim);
+  }
+  group.add(fallbackCarHolder);
+
+  if (isPolice) {
+    // Live mutable strobe references updated seamlessly once GLB swaps in!
+    const initBar = createAuthenticCsgtLightbar(1.06);
+    initBar.barGroup.position.set(-0.08, 1.38, 0);
+    fallbackCarHolder.add(initBar.barGroup);
+
+    const strobeCtrl = {
+      redMat: initBar.redEmitterMat,
+      blueMat: initBar.blueEmitterMat,
+      redFlare: initBar.redFlare,
+      blueFlare: initBar.blueFlare,
+      lightBeacon: initBar.lightBeacon,
+    };
+
+    const useFactoryPoliceSedan = index % 3 !== 1; // 2/3 dedicated Police Sedan GLB, 1/3 Mercedes G63 CSGT SUV!
+    if (useFactoryPoliceSedan) {
+      loadCarGltf('/models/oc_police_car.glb')
+        .then((gltf) => {
+          const clone = gltf.scene.clone(true);
+          const orient = new THREE.Group();
+          orient.rotation.y = Math.PI / 2; // native +Z forward -> +X forward!
+          orient.scale.setScalar(1.03);
+          orient.add(clone);
+          orient.updateMatrixWorld(true);
+
+          const box = new THREE.Box3().setFromObject(orient);
+          const ctr = box.getCenter(new THREE.Vector3());
+          orient.position.set(-ctr.x, 0.02 - box.min.y, -ctr.z);
+          orient.updateMatrixWorld(true);
+
+          let lensA = null;
+          let lensB = null;
+          const whitePaint = new THREE.MeshPhysicalMaterial({
+            color: 0xf8fafc,
+            metalness: 0.32,
+            roughness: 0.16,
+            clearcoat: 1.0,
+          });
+          const csgtBlueAccent = new THREE.MeshPhysicalMaterial({
+            color: 0x1d4ed8,
+            metalness: 0.4,
+            roughness: 0.22,
+            clearcoat: 0.9,
+          });
+          const redLensMat = new THREE.MeshBasicMaterial({ color: 0xff1e1e });
+          const blueLensMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+
+          clone.traverse((child) => {
+            if (!child.isMesh) return;
+            child.castShadow = true;
+            child.receiveShadow = true;
+            const mName = (child.material?.name || '').toLowerCase();
+            const cName = (child.name || '').toLowerCase();
+
+            if (mName.includes('paint_police')) {
+              child.material = whitePaint;
+            } else if (mName.includes('livery_accent')) {
+              child.material = csgtBlueAccent;
+            } else if (mName.includes('livery_letter')) {
+              child.visible = false; // hide foreign text so Vietnamese CSGT livery shines cleanly!
+            }
+            if (cName.includes('lightbarlensa')) {
+              child.material = redLensMat;
+              lensA = child;
+            } else if (cName.includes('lightbarlensb')) {
+              child.material = blueLensMat;
+              lensB = child;
+            }
+          });
+
+          group.remove(fallbackCarHolder);
+          group.add(orient);
+
+          // Clamp Vietnamese CSGT door decals, hood shield & blue 43A government plates flush via Raycaster!
+          attachRaycastClampedCsgtKit(group, orient, index, true);
+
+          // Attach optical strobe corona sprites directly to the factory 3D roof lightbar lenses!
+          const glowTex = getStrobeGlowTexture();
+          const rFlare = new THREE.Sprite(
+            new THREE.SpriteMaterial({
+              map: glowTex,
+              color: 0xff1a1a,
+              blending: THREE.AdditiveBlending,
+              transparent: true,
+              depthWrite: false,
+            })
+          );
+          const bFlare = new THREE.Sprite(
+            new THREE.SpriteMaterial({
+              map: glowTex,
+              color: 0x0099ff,
+              blending: THREE.AdditiveBlending,
+              transparent: true,
+              depthWrite: false,
+            })
+          );
+          rFlare.scale.set(0.85, 0.55, 1);
+          bFlare.scale.set(0.85, 0.55, 1);
+
+          const invGroup = new THREE.Matrix4().copy(group.matrixWorld).invert();
+          if (lensA && lensB) {
+            const cA = new THREE.Box3().setFromObject(lensA).getCenter(new THREE.Vector3()).applyMatrix4(invGroup);
+            const cB = new THREE.Box3().setFromObject(lensB).getCenter(new THREE.Vector3()).applyMatrix4(invGroup);
+            rFlare.position.copy(cA).add(new THREE.Vector3(0, 0.03, 0));
+            bFlare.position.copy(cB).add(new THREE.Vector3(0, 0.03, 0));
+          } else {
+            rFlare.position.set(-0.08, 1.56, -0.34);
+            bFlare.position.set(-0.08, 1.56, 0.34);
+          }
+          const beacon = new THREE.PointLight(0x3b82f6, 0, 22, 1.6);
+          beacon.position.set(-0.08, 1.82, 0);
+          group.add(rFlare, bFlare, beacon);
+
+          strobeCtrl.redMat = redLensMat;
+          strobeCtrl.blueMat = blueLensMat;
+          strobeCtrl.redFlare = rFlare;
+          strobeCtrl.blueFlare = bFlare;
+          strobeCtrl.lightBeacon = beacon;
+        })
+        .catch(() => {});
+    } else {
+      // Mercedes-AMG G63 CSGT Special Patrol SUV with 0.000m Raycast-Clamped Roof Lightbar & Door Livery!
+      const baseSpec = CAR_BRANDS.find((b) => b.id === 'mercedes') || CAR_BRANDS[1];
+      const csgtSuvSpec = {
+        ...baseSpec,
+        defaultColor: 0xf8fafc,
+        groundOffsetY: 0.02,
+      };
+      loadCarGltf(csgtSuvSpec.url)
+        .then((gltf) => {
+          const built = buildNormalizedCarInstance(gltf, csgtSuvSpec);
+          group.remove(fallbackCarHolder);
+          group.add(built.holder);
+          const { lightRefs } = attachRaycastClampedCsgtKit(group, built.holder, index, false);
+          if (lightRefs) {
+            strobeCtrl.redMat = lightRefs.redEmitterMat;
+            strobeCtrl.blueMat = lightRefs.blueEmitterMat;
+            strobeCtrl.redFlare = lightRefs.redFlare;
+            strobeCtrl.blueFlare = lightRefs.blueFlare;
+            strobeCtrl.lightBeacon = lightRefs.lightBeacon;
+          }
+        })
+        .catch(() => {});
+    }
+
+    return { group, strobeCtrl };
+  }
+
+  // Civilian 3D Cars & Đà Nẵng Taxis (NO capsule poking through closed roof!)
+  const glbBrandIds = ['kia', 'mazda', 'bmw'];
+  const chosenBrand = CAR_BRANDS.find((b) => b.id === glbBrandIds[index % glbBrandIds.length]);
+  if (chosenBrand) {
+    const aiCarSpec = {
+      ...chosenBrand,
+      defaultColor: colorHex,
+      groundOffsetY: 0.02,
+    };
+    loadCarGltf(aiCarSpec.url)
+      .then((gltf) => {
+        const built = buildNormalizedCarInstance(gltf, aiCarSpec);
+        group.remove(fallbackCarHolder);
+        group.add(built.holder);
+
+        // Raycast-clamped glowing TAXI roof sign on Mai Linh Green / Tiên Sa Yellow taxis!
+        const isTaxi = colorHex === 0x16a34a || colorHex === 0xfacc15;
+        if (isTaxi) {
+          built.holder.updateMatrixWorld(true);
+          const b = new THREE.Box3().setFromObject(built.holder);
+          const taxiCrest = new THREE.Mesh(
+            new THREE.BoxGeometry(0.24, 0.10, 0.54),
+            new THREE.MeshBasicMaterial({ color: colorHex === 0x16a34a ? 0xfef08a : 0xffffff })
+          );
+          taxiCrest.position.set(0, b.max.y + 0.04, 0);
+          group.add(taxiCrest);
+        }
+      })
+      .catch(() => {});
+  }
+
+  return { group };
+}
+
+export class TrafficAndPoliceSystem {
+  constructor(mapBuilder, audio) {
+    this.map = mapBuilder;
+    this.scene = mapBuilder.scene;
+    this.world = mapBuilder.world;
+    this.groundMaterial = mapBuilder.groundMaterial;
+    this.audio = audio;
+
+    this.qualityProfile = 'high';
+    this.trafficPool = [];
+    this.policePool = [];
+    this.roadblockGroup = new THREE.Group();
+    this.roadblockBodies = [];
+    this.roadblockActiveKey = null;
+    this.scene.add(this.roadblockGroup);
+
+    this.heliLight = new THREE.SpotLight(0xe0f2fe, 0, 150, Math.PI / 7, 0.45, 1.2);
+    this.heliLight.position.set(0, 68, 0);
+    this.scene.add(this.heliLight, this.heliLight.target);
+    this.heliDisc = new THREE.Mesh(
+      new THREE.CircleGeometry(9.5, 24),
+      new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.18, depthWrite: false })
+    );
+    this.heliDisc.rotation.x = -Math.PI / 2;
+    this.heliDisc.visible = false;
+    this.scene.add(this.heliDisc);
+
+    this.wantedStars = 0;
+    this.heatPoints = 0;
+    this.evadeTimer = 0;
+    this.isEvading = false;
+    this.nearestPoliceDist = Infinity;
+    this.cash = 0;
+    this.recycleCursor = 0;
+    this.recycleTimer = 0;
+
+    this.onWantedChanged = null;
+    this.onEventBanner = null;
+
+    this._initPools();
+  }
+
+  _resolveNonOverlappingXZ(placedList, x, z, minSep = 13) {
+    let cx = x;
+    let cz = z;
+    for (let attempt = 0; attempt < 18; attempt++) {
+      const clash = placedList.some((p) => Math.hypot(p[0] - cx, p[1] - cz) < minSep);
+      if (!clash) break;
+      cx += 14.5 * Math.cos(attempt * 1.1);
+      cz += 14.5 * Math.sin(attempt * 1.1);
+    }
+    placedList.push([cx, cz]);
+    return [cx, cz];
+  }
+
+  _initPools() {
+    const carColors = [0x16a34a, 0xfacc15, 0xf8fafc, 0xb91c1c, 0x0284c7, 0x94a3b8, 0x18181b];
+    const motoColors = [0xf8fafc, 0x991b1b, 0x5eead4, 0x0d9488, 0xef4444, 0x0284c7, 0xfef08a];
+    const placedXZ = [[-415, 14]];
+
+    for (let i = 0; i < 42; i++) {
+      let kind = 'car';
+      let loopIdx = i % TRAFFIC_LOOPS.length;
+      if (i >= 16 && i < 34) {
+        kind = 'moto';
+        loopIdx = i % TRAFFIC_LOOPS.length;
+      } else if (i >= 34 && i < 38) {
+        kind = 'bus';
+        loopIdx = i % 2 === 0 ? 6 : 0;
+      } else if (i >= 38 && i < 40) {
+        kind = 'truck';
+        loopIdx = i === 38 ? 4 : 6;
+      } else if (i >= 40) {
+        kind = 'semi';
+        loopIdx = i === 40 ? 6 : 2;
+      }
+
+      const loop = TRAFFIC_LOOPS[loopIdx];
+      const dir = loopIdx === 6 ? 1 : i % 2 === 0 ? 1 : -1;
+      const prevWpIdx = i % loop.length;
+      const wpIdx = (prevWpIdx + dir + loop.length) % loop.length;
+      const p0 = loop[prevWpIdx];
+      const p1 = loop[wpIdx];
+
+      const segDx = p1[0] - p0[0];
+      const segDz = p1[1] - p0[1];
+      const segLen = Math.hypot(segDx, segDz) || 1;
+      const laneOffset =
+        loopIdx === 6
+          ? kind === 'moto'
+            ? 2.4
+            : -1.1
+          : kind === 'moto'
+            ? 5.0
+            : 2.5;
+
+      const t = 0.14 + ((i * 0.19) % 0.72);
+      const rawX = p0[0] + segDx * t + (-segDz / segLen) * laneOffset;
+      const rawZ = p0[1] + segDz * t + (segDx / segLen) * laneOffset;
+      const [sx, sz] = this._resolveNonOverlappingXZ(placedXZ, rawX, rawZ, 13);
+      const yaw = Math.atan2(-segDz, segDx);
+
+      const color =
+        kind === 'moto'
+          ? motoColors[i % motoColors.length]
+          : kind === 'truck'
+            ? 0xf59e0b
+            : kind === 'semi'
+              ? 0xe2e8f0
+              : carColors[i % carColors.length];
+
+      const builtMesh = createVehicleMesh(kind, color, i);
+      this.scene.add(builtMesh.group);
+
+      const mass = kind === 'moto' ? 260 : kind === 'car' ? 1180 : 2900;
+      const halfExt =
+        kind === 'moto'
+          ? new CANNON.Vec3(0.88, 0.48, 0.34)
+          : kind === 'car'
+            ? new CANNON.Vec3(2.05, 0.52, 0.90)
+            : new CANNON.Vec3(3.6, 1.05, 1.18);
+
+      const body = new CANNON.Body({
+        mass,
+        material: this.groundMaterial,
+        collisionFilterGroup: COLLISION_GROUPS.VEHICLE,
+        collisionFilterMask: COLLISION_GROUPS.VEHICLE,
+        linearDamping: 0.3,
+        angularDamping: 0.55,
+      });
+      body.addShape(new CANNON.Box(halfExt), new CANNON.Vec3(0, 0.65, 0));
+      body.position.set(sx, this.map.getElevationAt(sx, sz) + 0.06, sz);
+      const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yaw, 0));
+      body.quaternion.set(q.x, q.y, q.z, q.w);
+      this.world.addBody(body);
+
+      const baseSpeed =
+        kind === 'moto'
+          ? 12.5 + (i % 4) * 1.6
+          : kind === 'car'
+            ? 13.5 + (i % 4) * 1.8
+            : 10.2;
+
+      const unit = {
+        id: i,
+        kind,
+        active: true,
+        mesh: builtMesh.group,
+        hazardMat: builtMesh.hazardMat || null,
+        frontWheel: builtMesh.frontWheel || null,
+        rearWheel: builtMesh.rearWheel || null,
+        body,
+        loopIdx,
+        prevWpIdx,
+        wpIdx,
+        dir,
+        yaw,
+        baseSpeed,
+        currentSpeed: baseSpeed * 0.75,
+        laneOffset,
+        knockedTimer: 0,
+      };
+      body.addEventListener('collide', (e) => {
+        const rel = Math.abs(e.contact.getImpactVelocityAlongNormal());
+        if (rel > 5.0 && e.body && e.body.mass >= 1250) {
+          unit.knockedTimer = 1.8;
+        }
+      });
+      this.trafficPool.push(unit);
+    }
+
+    // 7 Authentic Vietnamese CSGT White Police Cruisers
+    for (let i = 0; i < 7; i++) {
+      const loopIdx = i === 2 ? 6 : i % TRAFFIC_LOOPS.length;
+      const loop = TRAFFIC_LOOPS[loopIdx];
+      const p0 = loop[0];
+      const p1 = loop[1 % loop.length];
+      const isActive = i < 3;
+
+      const { group, strobeCtrl } = createVehicleMesh('police', 0xf8fafc, i);
+      group.visible = isActive;
+      this.scene.add(group);
+
+      const body = new CANNON.Body({
+        mass: 1520,
+        material: this.groundMaterial,
+        collisionFilterGroup: COLLISION_GROUPS.VEHICLE,
+        collisionFilterMask: COLLISION_GROUPS.VEHICLE,
+        linearDamping: 0.22,
+        angularDamping: 0.5,
+      });
+      body.addShape(new CANNON.Box(new CANNON.Vec3(2.05, 0.54, 0.92)), new CANNON.Vec3(0, 0.58, 0));
+
+      let initYaw = 0;
+      if (isActive) {
+        const rawX = p0[0] + (p1[0] - p0[0]) * (0.28 + i * 0.18);
+        const rawZ = p0[1] + (p1[1] - p0[1]) * (0.28 + i * 0.18);
+        const [sx, sz] = this._resolveNonOverlappingXZ(placedXZ, rawX, rawZ, 14);
+        initYaw = Math.atan2(-(p1[1] - p0[1]), p1[0] - p0[0]);
+        body.position.set(sx, this.map.getElevationAt(sx, sz) + 0.06, sz);
+        const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, initYaw, 0));
+        body.quaternion.set(q.x, q.y, q.z, q.w);
+      } else {
+        body.position.set(-4200 - i * 40, -85, -4200 - i * 25);
+        body.collisionResponse = false;
+      }
+      this.world.addBody(body);
+
+      const pUnit = {
+        id: i,
+        kind: 'police',
+        active: isActive,
+        mesh: group,
+        strobeCtrl,
+        body,
+        loopIdx,
+        prevWpIdx: 0,
+        wpIdx: 1,
+        yaw: initYaw,
+        currentSpeed: 12,
+        knockedTimer: 0,
+        pitSide: i % 2 === 0 ? 1 : -1,
+      };
+
+      body.addEventListener('collide', (e) => {
+        const rel = Math.abs(e.contact.getImpactVelocityAlongNormal());
+        if (rel > 7.5 && e.body && e.body.mass >= 1250) {
+          pUnit.knockedTimer = 0.7;
+        }
+      });
+      this.policePool.push(pUnit);
+    }
+
+    // Tactical CSGT Roadblock pool
+    const blockerGeo = new THREE.BoxGeometry(4.2, 1.15, 1.85);
+    const blockerMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.3 });
+    const stripeMat = new THREE.MeshBasicMaterial({ color: 0xdc2626 });
+    for (let i = 0; i < 4; i++) {
+      const m = new THREE.Mesh(
+        i < 2 ? blockerGeo : new THREE.BoxGeometry(2.8, 1.0, 0.6),
+        i < 2 ? blockerMat : stripeMat
+      );
+      m.visible = false;
+      this.roadblockGroup.add(m);
+
+      const b = new CANNON.Body({
+        mass: 0,
+        collisionFilterGroup: COLLISION_GROUPS.WALL,
+        collisionFilterMask: COLLISION_GROUPS.VEHICLE,
+      });
+      b.addShape(new CANNON.Box(i < 2 ? new CANNON.Vec3(2.1, 0.58, 0.92) : new CANNON.Vec3(1.4, 0.5, 0.3)));
+      b.position.set(-4800 - i * 35, -95, -4800);
+      b.collisionResponse = false;
+      this.world.addBody(b);
+      this.roadblockBodies.push({ mesh: m, body: b });
+    }
+  }
+
+  _parkUnit(unit, isPolice = false) {
+    unit.active = false;
+    unit.mesh.visible = false;
+    const base = isPolice ? -4200 : -3400;
+    unit.body.position.set(base - unit.id * 30, -85, base - unit.id * 18);
+    unit.body.velocity.set(0, 0, 0);
+    unit.body.angularVelocity.set(0, 0, 0);
+    unit.body.collisionResponse = false;
+  }
+
+  _activatePoliceUnit(unit, playerPos) {
+    unit.active = true;
+    unit.mesh.visible = true;
+    unit.body.collisionResponse = true;
+    unit.knockedTimer = 0;
+    const angle = Math.random() * Math.PI * 2;
+    let sx = Math.max(-1800, Math.min(2150, playerPos.x + Math.cos(angle) * (115 + unit.id * 12)));
+    let sz = Math.max(-2200, Math.min(1920, playerPos.z + Math.sin(angle) * (115 + unit.id * 12)));
+    const [rW, rE] = getHanRiverEdges(sz);
+    if (sx > rW - 14 && sx < rE + 14) {
+      sx = sx < (rW + rE) * 0.5 ? rW - 34 : rE + 34;
+    }
+    const sy = this.map.getElevationAt(sx, sz) + 0.08;
+    unit.body.position.set(sx, sy, sz);
+    unit.body.velocity.set(0, 0, 0);
+    unit.yaw = Math.atan2(-(playerPos.z - sz), playerPos.x - sx);
+  }
+
+  _recycleFarTrafficNearPlayer(playerPos) {
+    if (this.trafficPool.length === 0) return;
+    const u = this.trafficPool[this.recycleCursor];
+    this.recycleCursor = (this.recycleCursor + 1) % this.trafficPool.length;
+    if (!u.active || u.knockedTimer > 0) return;
+
+    const curDist = Math.hypot(u.body.position.x - playerPos.x, u.body.position.z - playerPos.z);
+    if (curDist < 330) return;
+
+    const inQL1A = playerPos.z > 1450;
+    const candidateLoops = inQL1A ? [6] : [0, 1, 2, 3, 5];
+
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const loopIdx = candidateLoops[(u.id + attempt) % candidateLoops.length];
+      const loop = TRAFFIC_LOOPS[loopIdx];
+      const dir = loopIdx === 6 ? 1 : u.id % 2 === 0 ? 1 : -1;
+      const prevWpIdx = (u.id + attempt) % loop.length;
+      const wpIdx = (prevWpIdx + dir + loop.length) % loop.length;
+      const p0 = loop[prevWpIdx];
+      const p1 = loop[wpIdx];
+
+      const segDx = p1[0] - p0[0];
+      const segDz = p1[1] - p0[1];
+      const segLen = Math.hypot(segDx, segDz) || 1;
+      const laneOff =
+        loopIdx === 6
+          ? u.kind === 'moto'
+            ? 2.4
+            : -1.1
+          : u.kind === 'moto'
+            ? 5.0
+            : 2.5;
+
+      const t = 0.15 + (((u.id * 37 + attempt * 23) % 70) / 100);
+      const sx = p0[0] + segDx * t + (-segDz / segLen) * laneOff;
+      const sz = p0[1] + segDz * t + (segDx / segLen) * laneOff;
+      const dPlayer = Math.hypot(sx - playerPos.x, sz - playerPos.z);
+
+      if (dPlayer < 68 || dPlayer > 265) continue;
+
+      const occupied = this.trafficPool.some(
+        (other) =>
+          other !== u &&
+          other.active &&
+          Math.hypot(other.body.position.x - sx, other.body.position.z - sz) < 14
+      );
+      if (occupied) continue;
+
+      u.loopIdx = loopIdx;
+      u.dir = dir;
+      u.prevWpIdx = prevWpIdx;
+      u.wpIdx = wpIdx;
+      u.laneOffset = laneOff;
+      u.yaw = Math.atan2(-segDz, segDx);
+      u.currentSpeed = u.baseSpeed * 0.85;
+      const sy = this.map.getElevationAt(sx, sz) + 0.06;
+      u.body.position.set(sx, sy, sz);
+      u.body.velocity.set(0, 0, 0);
+      u.body.angularVelocity.set(0, 0, 0);
+      const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, u.yaw, 0));
+      u.body.quaternion.set(q.x, q.y, q.z, q.w);
+      u.mesh.position.copy(u.body.position);
+      u.mesh.quaternion.copy(u.body.quaternion);
+      break;
+    }
+  }
+
+  setQualityProfile(profile) {
+    this.qualityProfile = profile === 'mobile' ? 'mobile' : 'high';
+    const maxTraffic = this.qualityProfile === 'high' ? 42 : 18;
+    for (let i = 0; i < this.trafficPool.length; i++) {
+      const u = this.trafficPool[i];
+      const shouldActive = i < maxTraffic;
+      if (shouldActive && !u.active) {
+        u.active = true;
+        u.mesh.visible = true;
+        u.body.collisionResponse = true;
+        const p = TRAFFIC_LOOPS[u.loopIdx][u.wpIdx];
+        u.body.position.set(p[0] + i * 2.5, this.map.getElevationAt(p[0], p[1]) + 0.1, p[1]);
+        u.body.velocity.set(0, 0, 0);
+      } else if (!shouldActive && u.active) {
+        this._parkUnit(u, false);
+      }
+    }
+  }
+
+  addHeat(amount, reasonText = '') {
+    const prevStars = this.wantedStars;
+    this.heatPoints = Math.min(500, this.heatPoints + amount);
+    this.evadeTimer = 0;
+    this.isEvading = false;
+
+    const newStars = Math.min(5, Math.max(this.wantedStars, Math.ceil(this.heatPoints / 85)));
+    if (newStars !== prevStars) {
+      this.wantedStars = newStars;
+      if (this.onWantedChanged) this.onWantedChanged(this.wantedStars, false);
+      if (this.onEventBanner && reasonText) {
+        this.onEventBanner(`CSGT TRUY NÃ ${this.wantedStars} SAO — ${reasonText}`, '#ef4444');
+      }
+    }
+  }
+
+  triggerPrototypeHeistWanted() {
+    this.cash += 1000;
+    this.heatPoints = Math.max(this.heatPoints, 255);
+    this.wantedStars = Math.max(this.wantedStars, 3);
+    this.evadeTimer = 0;
+    this.isEvading = false;
+    this.audio.playAlarmChime();
+    if (this.onWantedChanged) this.onWantedChanged(this.wantedStars, false);
+    if (this.onEventBanner) {
+      this.onEventBanner('LẤY SIÊU XE MARINA! +$1,000 • CSGT TRUY NÃ 3 SAO!', '#f43f5e');
+    }
+  }
+
+  triggerTollSmashWanted() {
+    this.audio.playAlarmChime();
+    this.addHeat(110, 'HÚC GÃY BARIE TRẠM KIỂM SOÁT!');
+  }
+
+  clearWanted(isGarage = false) {
+    if (this.wantedStars === 0 && !isGarage) return;
+    const prev = this.wantedStars;
+    this.wantedStars = 0;
+    this.heatPoints = 0;
+    this.evadeTimer = 0;
+    this.isEvading = false;
+    this._clearRoadblock();
+    if (prev > 0) {
+      this.cash += isGarage ? 0 : prev * 180;
+      if (this.onWantedChanged) this.onWantedChanged(0, false);
+      if (this.onEventBanner) {
+        this.onEventBanner(
+          isGarage ? 'ĐÃ SƠN XE & XÓA TRUY NÃ!' : `CẮT ĐUÔI CSGT THÀNH CÔNG! +$${prev * 180}`,
+          '#10b981'
+        );
+      }
+    }
+  }
+
+  onPlayerCollision(impactSpeed, hitBody) {
+    if (impactSpeed < 6.0) return;
+    const hitPolice = this.policePool.some((p) => p.body === hitBody);
+    const hitTraffic = this.trafficPool.some((t) => t.body === hitBody);
+    if (hitPolice) {
+      this.addHeat(95, 'VA CHẠM XE CẢNH SÁT GIAO THÔNG!');
+    } else if (hitTraffic) {
+      this.addHeat(48, 'GÂY VA CHẠM GIAO THÔNG');
+    } else if (impactSpeed > 19) {
+      this.addHeat(22, 'PHÁ HOẠI CÔNG TRÌNH');
+    }
+  }
+
+  _clearRoadblock() {
+    this.roadblockActiveKey = null;
+    for (let i = 0; i < this.roadblockBodies.length; i++) {
+      const rb = this.roadblockBodies[i];
+      rb.mesh.visible = false;
+      rb.body.position.set(-4800 - i * 35, -95, -4800);
+      rb.body.collisionResponse = false;
+    }
+  }
+
+  _placeRoadblock(key, bx, by, bz, axisZ = false, label = '') {
+    if (this.roadblockActiveKey === key) return;
+    this.roadblockActiveKey = key;
+    const offsets = axisZ
+      ? [
+          [-4.4, 0, Math.PI / 2 + 0.35],
+          [4.4, 0, Math.PI / 2 - 0.35],
+          [0, -2.5, Math.PI / 2],
+          [0, 2.5, Math.PI / 2],
+        ]
+      : [
+          [0, -4.4, 0.35],
+          [0, 4.4, -0.35],
+          [-2.6, 0, 0],
+          [2.6, 0, 0],
+        ];
+    for (let i = 0; i < this.roadblockBodies.length; i++) {
+      const rb = this.roadblockBodies[i];
+      const [ox, oz, rot] = offsets[i];
+      rb.mesh.visible = true;
+      rb.mesh.position.set(bx + ox, by + 0.55, bz + oz);
+      rb.mesh.rotation.set(0, rot, 0);
+      rb.body.position.set(bx + ox, by + 0.55, bz + oz);
+      const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, rot, 0));
+      rb.body.quaternion.set(q.x, q.y, q.z, q.w);
+      rb.body.collisionResponse = true;
+    }
+    if (this.onEventBanner && label) {
+      this.onEventBanner(`CHỐT CHẶN CSGT: ${label}!`, '#f59e0b');
+    }
+  }
+
+  _updateTacticalRoadblock(playerPos, playerVel) {
+    if (this.wantedStars < 3) {
+      if (this.roadblockActiveKey) this._clearRoadblock();
+      return;
+    }
+
+    if (Math.abs(playerPos.z + 8) < 28 && playerPos.x > -350 && playerPos.x < 430 && Math.abs(playerVel.x) > 7) {
+      const bx = playerVel.x > 0 ? 445 : -368;
+      const bz = playerVel.x > 0 ? -21 : 6;
+      if (Math.abs(playerPos.x - bx) > 35) {
+        this._placeRoadblock(`dr_${bx}`, bx, 0, bz, false, 'ĐẦU CẦU RỒNG');
+      }
+      return;
+    }
+    if (Math.abs(playerPos.z + 1228) < 48 && playerPos.x > -320 && playerPos.x < 255 && Math.abs(playerVel.x) > 7) {
+      const bx = playerVel.x > 0 ? 266 : -330;
+      const bz = playerVel.x > 0 ? -1267 : -1188;
+      if (Math.abs(playerPos.x - bx) > 35) {
+        this._placeRoadblock(`sh_${bx}`, bx, 0, bz, false, 'ĐẦU CẦU SÔNG HÀN');
+      }
+      return;
+    }
+    if (Math.abs(playerPos.z - 1196) < 65 && playerPos.x > -155 && playerPos.x < 660 && Math.abs(playerVel.x) > 7) {
+      const bx = playerVel.x > 0 ? 670 : -166;
+      const bz = playerVel.x > 0 ? 1137 : 1255;
+      if (Math.abs(playerPos.x - bx) > 35) {
+        this._placeRoadblock(`ttl_${bx}`, bx, 0, bz, false, 'ĐẦU CẦU TRẦN THỊ LÝ');
+      }
+      return;
+    }
+
+    if (this.roadblockActiveKey) {
+      const rbPos = this.roadblockBodies[0].body.position;
+      if (Math.hypot(playerPos.x - rbPos.x, playerPos.z - rbPos.z) > 190) {
+        this._clearRoadblock();
+      }
+    }
+  }
+
+  _steerTowards(unit, targetX, targetZ, targetSpeed, dt, isSongHanOpen, leanMoto = false) {
+    const pos = unit.body.position;
+    if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y) || !Number.isFinite(pos.z)) {
+      const p = TRAFFIC_LOOPS[unit.loopIdx][unit.wpIdx];
+      unit.body.position.set(p[0], this.map.getElevationAt(p[0], p[1]) + 0.1, p[1]);
+      unit.body.velocity.set(0, 0, 0);
+      unit.yaw = 0;
+      return;
+    }
+
+    const dx = targetX - pos.x;
+    const dz = targetZ - pos.z;
+    const desiredYaw = Math.atan2(-dz, dx);
+
+    let diff = desiredYaw - (Number.isFinite(unit.yaw) ? unit.yaw : 0);
+    diff = ((diff + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+
+    const turnRate = unit.kind === 'moto' ? 4.8 : unit.kind === 'semi' || unit.kind === 'bus' ? 2.2 : 3.3;
+    unit.yaw = (Number.isFinite(unit.yaw) ? unit.yaw : 0) + Math.sign(diff) * Math.min(Math.abs(diff), turnRate * dt);
+
+    let desiredSpd = targetSpeed;
+    if (isSongHanOpen && Math.abs(pos.z + 1228) < 28 && pos.x > -105 && pos.x < 45) {
+      desiredSpd = 0;
+    }
+
+    unit.currentSpeed += (desiredSpd - unit.currentSpeed) * Math.min(1, dt * 3.6);
+    const vx = Math.cos(unit.yaw) * unit.currentSpeed;
+    const vz = -Math.sin(unit.yaw) * unit.currentSpeed;
+    const groundY = this.map.getElevationAt(pos.x, pos.z);
+
+    unit.body.velocity.set(vx, unit.body.velocity.y * 0.72 + (groundY - pos.y) * 9, vz);
+    unit.body.angularVelocity.set(0, 0, 0);
+
+    const lean = leanMoto ? Math.max(-0.34, Math.min(0.34, -diff * 0.5)) : 0;
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(lean, unit.yaw, 0, 'YXZ'));
+    unit.body.quaternion.set(q.x, q.y, q.z, q.w);
+  }
+
+  update(dt, elapsed, playerCar, isSongHanOpen) {
+    const pPos = playerCar.chassisBody.position;
+    const pVel = playerCar.chassisBody.velocity;
+    const pVec = new THREE.Vector3(pPos.x, pPos.y, pPos.z);
+
+    this.recycleTimer += dt;
+    if (this.recycleTimer >= 0.12) {
+      this.recycleTimer = 0;
+      this._recycleFarTrafficNearPlayer(pPos);
+    }
+
+    for (const gp of [GARAGE_POS, GARAGE_NORTH_POS]) {
+      if (Math.hypot(pPos.x - gp.x, pPos.z - gp.z) < 6.5 && (this.wantedStars > 0 || playerCar.health < 95)) {
+        playerCar.repairAndClear();
+        this.clearWanted(true);
+        this.audio.playStuntChime();
+        break;
+      }
+    }
+
+    const hazardBlink = Math.sin(elapsed * 7) > 0;
+
+    for (const u of this.trafficPool) {
+      if (!u.active) continue;
+
+      if (u.hazardMat) {
+        u.hazardMat.color.setHex(hazardBlink ? 0xf59e0b : 0x78350f);
+      }
+
+      if (u.knockedTimer > 0) {
+        u.knockedTimer -= dt;
+        u.mesh.position.copy(u.body.position);
+        u.mesh.quaternion.copy(u.body.quaternion);
+        continue;
+      }
+
+      const loop = TRAFFIC_LOOPS[u.loopIdx];
+      const wp = loop[u.wpIdx];
+      const prevWp = loop[u.prevWpIdx];
+      const pos = u.body.position;
+      const segDx = wp[0] - prevWp[0];
+      const segDz = wp[1] - prevWp[1];
+      const segLen = Math.hypot(segDx, segDz) || 1;
+      const tx = wp[0] + (-segDz / segLen) * u.laneOffset;
+      const tz = wp[1] + (segDx / segLen) * u.laneOffset;
+
+      if (Math.hypot(tx - pos.x, tz - pos.z) < 11.5) {
+        u.prevWpIdx = u.wpIdx;
+        u.wpIdx = (u.wpIdx + u.dir + loop.length) % loop.length;
+      }
+
+      let spd = u.baseSpeed;
+      const dPlayer = Math.hypot(pPos.x - pos.x, pPos.z - pos.z);
+      if (dPlayer < 17) {
+        const dot = ((pPos.x - pos.x) * Math.cos(u.yaw) + (pPos.z - pos.z) * -Math.sin(u.yaw)) / (dPlayer || 1);
+        if (dot > 0.55) {
+          spd = 0;
+          if (playerCar.speedKmh > 45 && dPlayer < 14) this.audio.playHorn();
+        }
+      }
+
+      this._steerTowards(u, tx, tz, spd, dt, isSongHanOpen, u.kind === 'moto');
+      if (u.frontWheel && u.rearWheel) {
+        const wheelSpin = (u.currentSpeed * dt) / 0.24;
+        u.frontWheel.rotation.z -= wheelSpin;
+        u.rearWheel.rotation.z -= wheelSpin;
+      }
+      u.mesh.position.copy(u.body.position);
+      u.mesh.quaternion.copy(u.body.quaternion);
+    }
+
+    // Active Vietnamese CSGT Police Cruisers with Dual-Burst Optical LED Strobe Pattern!
+    const maxPoliceCap = this.qualityProfile === 'high' ? 7 : 4;
+    const desiredPolice = this.wantedStars === 0 ? 3 : Math.min(maxPoliceCap, 2 + this.wantedStars);
+    let minDist = Infinity;
+    const chasing = this.wantedStars > 0;
+
+    for (let i = 0; i < this.policePool.length; i++) {
+      const p = this.policePool[i];
+      if (i < desiredPolice && !p.active) {
+        this._activatePoliceUnit(p, pVec);
+      } else if (i >= desiredPolice && p.active) {
+        this._parkUnit(p, true);
+        continue;
+      }
+      if (!p.active) continue;
+
+      const distToPlayer = Math.hypot(pPos.x - p.body.position.x, pPos.z - p.body.position.z);
+      if (distToPlayer < minDist) minDist = distToPlayer;
+
+      if (!chasing && distToPlayer < 28 && playerCar.speedKmh > 125) {
+        this.addHeat(90, 'CHẠY QUÁ TỐC ĐỘ QUA XE TUẦN TRA CSGT!');
+      }
+
+      if (p.knockedTimer > 0) {
+        p.knockedTimer -= dt;
+      } else if (!chasing) {
+        if (distToPlayer > 480) {
+          p.loopIdx = pPos.z > 1450 ? 6 : i % 4;
+          const lp = TRAFFIC_LOOPS[p.loopIdx];
+          p.prevWpIdx = 0;
+          p.wpIdx = 1 % lp.length;
+          const p0 = lp[0];
+          const p1 = lp[p.wpIdx];
+          const sx = p0[0] + (p1[0] - p0[0]) * 0.35;
+          const sz = p0[1] + (p1[1] - p0[1]) * 0.35;
+          if (Math.hypot(sx - pPos.x, sz - pPos.z) > 65) {
+            p.body.position.set(sx, this.map.getElevationAt(sx, sz) + 0.08, sz);
+            p.yaw = Math.atan2(-(p1[1] - p0[1]), p1[0] - p0[0]);
+          }
+        }
+        const loop = TRAFFIC_LOOPS[p.loopIdx];
+        const wp = loop[p.wpIdx];
+        const prevWp = loop[p.prevWpIdx];
+        const segDx = wp[0] - prevWp[0];
+        const segDz = wp[1] - prevWp[1];
+        const segLen = Math.hypot(segDx, segDz) || 1;
+        const off = p.loopIdx === 6 ? -1.2 : 2.4;
+        const tx = wp[0] + (-segDz / segLen) * off;
+        const tz = wp[1] + (segDx / segLen) * off;
+        if (Math.hypot(tx - p.body.position.x, tz - p.body.position.z) < 11.5) {
+          p.prevWpIdx = p.wpIdx;
+          p.wpIdx = (p.wpIdx + 1) % loop.length;
+        }
+        this._steerTowards(p, tx, tz, 14, dt, isSongHanOpen, false);
+      } else {
+        if (distToPlayer > 270 || p.body.position.y < -1.4) {
+          this._activatePoliceUnit(p, pVec);
+        }
+
+        let aimX = pPos.x;
+        let aimZ = pPos.z;
+        if (this.wantedStars >= 3 && distToPlayer < 26) {
+          aimX += p.pitSide * 1.4;
+          aimZ += p.pitSide * 1.4;
+        }
+
+        const [pW, pE] = getHanRiverEdges(pPos.z);
+        const [cW, cE] = getHanRiverEdges(p.body.position.z);
+        const acrossHan =
+          (p.body.position.x < cW && pPos.x > pE) || (p.body.position.x > cE && pPos.x < pW);
+        if (acrossHan) {
+          let bz = -8;
+          let entryW = -360;
+          let entryE = 440;
+          if (Math.abs(pPos.z - 1196) < Math.abs(pPos.z + 8)) {
+            bz = 1196;
+            entryW = -165;
+            entryE = 665;
+          } else if (!isSongHanOpen && Math.abs(pPos.z + 1228) < Math.abs(pPos.z + 8)) {
+            bz = -1228;
+            entryW = -325;
+            entryE = 262;
+          }
+          if (Math.abs(p.body.position.z - bz) > 35) {
+            aimX = p.body.position.x < (cW + cE) * 0.5 ? entryW : entryE;
+            aimZ = bz;
+          } else {
+            aimX = p.body.position.x < (cW + cE) * 0.5 ? entryE : entryW;
+            aimZ = bz;
+          }
+        }
+
+        const chaseSpeed = 24 + this.wantedStars * 3.8;
+        this._steerTowards(p, aimX, aimZ, chaseSpeed, dt, isSongHanOpen, false);
+      }
+
+      // Authentic Dual-Burst Police LED Strobe (double-flash Red -> double-flash Blue!)
+      const sc = p.strobeCtrl;
+      if (sc) {
+        const sub = ((elapsed + i * 0.21) * (chasing ? 15 : 6.5)) % 4;
+        const redOn = sub < 0.65 || (sub > 0.95 && sub < 1.65);
+        const blueOn = (sub > 2.0 && sub < 2.65) || (sub > 2.95 && sub < 3.65);
+
+        sc.redMat.color.setHex(redOn ? 0xff1e1e : 0x520909);
+        sc.blueMat.color.setHex(blueOn ? 0x38bdf8 : 0x0c2461);
+
+        if (sc.redFlare) {
+          sc.redFlare.visible = redOn && (chasing || distToPlayer < 160);
+          sc.redFlare.material.opacity = chasing ? 0.95 : 0.65;
+          sc.redFlare.scale.set(chasing ? 1.15 : 0.78, chasing ? 0.72 : 0.48, 1);
+        }
+        if (sc.blueFlare) {
+          sc.blueFlare.visible = blueOn && (chasing || distToPlayer < 160);
+          sc.blueFlare.material.opacity = chasing ? 0.95 : 0.65;
+          sc.blueFlare.scale.set(chasing ? 1.15 : 0.78, chasing ? 0.72 : 0.48, 1);
+        }
+        if (sc.lightBeacon) {
+          sc.lightBeacon.intensity = chasing && this.qualityProfile === 'high' && i < 2 ? 20 : 0;
+          sc.lightBeacon.color.setHex(redOn ? 0xff2222 : 0x0088ff);
+        }
+      }
+
+      p.mesh.position.copy(p.body.position);
+      p.mesh.quaternion.copy(p.body.quaternion);
+    }
+
+    this.nearestPoliceDist = minDist;
+    this._updateTacticalRoadblock(pPos, pVel);
+
+    if (this.wantedStars >= 4) {
+      const sweepX = pPos.x + Math.sin(elapsed * 1.3) * 7;
+      const sweepZ = pPos.z + Math.cos(elapsed * 1.1) * 7;
+      this.heliLight.intensity = 95;
+      this.heliLight.position.set(pPos.x - 12, 68, pPos.z - 10);
+      this.heliLight.target.position.set(sweepX, 0, sweepZ);
+      this.heliDisc.visible = true;
+      this.heliDisc.position.set(sweepX, this.map.getElevationAt(sweepX, sweepZ) + 0.08, sweepZ);
+    } else {
+      this.heliLight.intensity = 0;
+      this.heliDisc.visible = false;
+    }
+
+    if (this.wantedStars > 0) {
+      const inAlley = this.map.isInNarrowAlley(pPos.x, pPos.z);
+      const evadeThreshold = inAlley ? 75 : this.wantedStars >= 4 ? 160 : 125;
+      if (this.nearestPoliceDist > evadeThreshold) {
+        this.evadeTimer += dt * (inAlley ? 1.85 : 1.0);
+        if (!this.isEvading) {
+          this.isEvading = true;
+          if (this.onWantedChanged) this.onWantedChanged(this.wantedStars, true);
+        }
+        if (this.evadeTimer >= 10.5) {
+          this.clearWanted(false);
+          this.audio.playStuntChime();
+        }
+      } else {
+        this.evadeTimer = Math.max(0, this.evadeTimer - dt * 2);
+        if (this.isEvading) {
+          this.isEvading = false;
+          if (this.onWantedChanged) this.onWantedChanged(this.wantedStars, false);
+        }
+      }
+    }
+  }
+
+  getPolicePositions() {
+    const out = [];
+    for (const p of this.policePool) {
+      if (p.active) out.push({ x: p.body.position.x, z: p.body.position.z });
+    }
+    return out;
+  }
+}

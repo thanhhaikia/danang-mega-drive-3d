@@ -1,0 +1,380 @@
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+
+export const CAR_BRANDS = [
+  {
+    id: 'bmw',
+    brand: 'BMW',
+    name: 'BMW M4 Competition Coupe',
+    badge: 'ĐỨC • TWIN-TURBO I6',
+    url: '/models/bmw_m4.glb',
+    lengthMeters: 4.79,
+    refSpan: 4.42,
+    groundOffsetY: -0.68,
+    mass: 1450,
+    maxSpeed: 245,
+    nitroSpeed: 285,
+    torque: 10200,
+    nitroTorque: 16200,
+    defaultColor: 0x0284c7, // Marina Bay Blue
+    plate: '43A - 886.88',
+    frontHint: 'headlight',
+    rearHint: 'tail',
+    paintMatchers: ['material_692'],
+    desc: 'Coupe thể thao Đức dẫn động cầu sau, bốc đầu nhanh và văng đuôi drift cực gắt.',
+  },
+  {
+    id: 'mercedes',
+    brand: 'Mercedes-Benz',
+    name: 'Mercedes-AMG G63 V8 Biturbo',
+    badge: 'ĐỨC • LUXURY SUV 4MATIC',
+    url: '/models/mercedes_g63.glb',
+    lengthMeters: 4.87,
+    refSpan: 2.89,
+    groundOffsetY: -0.69,
+    mass: 1980,
+    maxSpeed: 225,
+    nitroSpeed: 265,
+    torque: 13800,
+    nitroTorque: 20500,
+    defaultColor: 0x18181b, // Obsidian Black Metallic
+    plate: '43A - 999.99',
+    frontHint: '3DWheel Front L',
+    rearHint: '3DWheel Rear L',
+    paintMatchers: ['carpaint', 'mmat_carpaint'],
+    desc: 'Ông vua địa hình hạng sang G-Class, đầm chắc, húc bay mọi chốt chặn cảnh sát.',
+  },
+  {
+    id: 'mazda',
+    brand: 'Mazda',
+    name: 'Mazda 6 Signature Sport',
+    badge: 'NHẬT BẢN • SOUL RED SEDAN',
+    url: '/models/mazda_sport.glb',
+    lengthMeters: 4.86,
+    refSpan: 2.88,
+    groundOffsetY: -0.68,
+    mass: 1380,
+    maxSpeed: 230,
+    nitroSpeed: 270,
+    torque: 9400,
+    nitroTorque: 15200,
+    defaultColor: 0xb91c1c, // Mazda Soul Red Crystal
+    plate: '43A - 686.86',
+    frontHint: '3DWheel Front L',
+    rearHint: '3DWheel Rear L',
+    paintMatchers: ['carpaint_su7_base', 'mat_carpaint_su7_base'],
+    desc: 'Sedan thể thao KODO thanh lịch màu Đỏ Pha Lê, vào cua mượt và cân bằng hoàn hảo.',
+  },
+  {
+    id: 'kia',
+    brand: 'Kia',
+    name: 'Kia K5 GT-Line Fastback',
+    badge: 'HÀN QUỐC • TURBO SPORT',
+    url: '/models/kia_k5.glb',
+    lengthMeters: 4.78,
+    refSpan: 2.80,
+    groundOffsetY: -0.68,
+    mass: 1360,
+    maxSpeed: 228,
+    nitroSpeed: 268,
+    torque: 9200,
+    nitroTorque: 14800,
+    defaultColor: 0xf1f5f9, // Glacier Pearl White
+    plate: '43A - 568.79',
+    frontHint: '3DWheel Front L_47',
+    rearHint: '3DWheel Rear L_697',
+    paintMatchers: ['paint_material', 'coloured_material'],
+    desc: 'Mẫu xe đường phố trẻ trung phổ biến tại Đà Nẵng, đánh lái nhẹ và linh hoạt trong phố.',
+  },
+  {
+    id: 'ferrari',
+    brand: 'Ferrari',
+    name: 'Ferrari 458 Spider V8',
+    badge: 'Ý • SUPERCAR MUI TRẦN',
+    url: '/models/ferrari.glb',
+    lengthMeters: 4.53,
+    refSpan: 2.65,
+    groundOffsetY: -0.68,
+    mass: 1320,
+    maxSpeed: 260,
+    nitroSpeed: 300,
+    torque: 10800,
+    nitroTorque: 17000,
+    defaultColor: 0xdc2626, // Rosso Corsa
+    plate: '43A - 888.88',
+    frontHint: 'wheel_fl',
+    rearHint: 'wheel_rl',
+    paintMatchers: ['body_color'],
+    desc: 'Siêu xe mui trần động cơ V8 hút khí tự nhiên kéo tốc độ tối đa dọc biển Mỹ Khê.',
+  },
+  {
+    id: 'csgt_police',
+    brand: 'CSGT Việt Nam',
+    name: 'Xe Tuần Tra Cảnh Sát Giao Thông',
+    badge: 'BỘ CÔNG AN • ĐÈN ƯU TIÊN XANH-ĐỎ',
+    url: '/models/oc_police_car.glb',
+    isPoliceCruiser: true,
+    lengthMeters: 4.75,
+    groundOffsetY: -0.68,
+    mass: 1480,
+    maxSpeed: 242,
+    nitroSpeed: 285,
+    torque: 10600,
+    nitroTorque: 16800,
+    defaultColor: 0xf8fafc,
+    plate: '43A - 001.13',
+    frontHint: 'Headlight_L',
+    rearHint: 'Fuel_Flap',
+    paintMatchers: ['paint_police'],
+    desc: 'Xe tuần tra CSGT sơn trắng chuẩn Bộ Công An, tem sườn phản quang xanh-đỏ & thanh đèn LED chớp kép.',
+  },
+  {
+    id: 'honda_sh',
+    brand: 'Honda SH',
+    name: 'Honda SH 160i ABS Thể Thao',
+    badge: 'XE TAY GA • HONDA VIỆT NAM',
+    isScooter: true,
+    scooterVariant: 'honda_sh',
+    lengthMeters: 2.09,
+    groundOffsetY: -0.68,
+    mass: 1450,
+    maxSpeed: 138,
+    nitroSpeed: 178,
+    torque: 8600,
+    nitroTorque: 13800,
+    defaultColor: 0xf8fafc, // Pearl White SH
+    plate: '43-C1 999.99',
+    paintMatchers: [],
+    desc: 'Vua tay ga bánh lớn 16-inch dáng cao sang trọng, dải LED ngực chữ V mạ crôm đặc trưng.',
+  },
+  {
+    id: 'honda_lead',
+    brand: 'Honda Lead',
+    name: 'Honda Lead 125 SmartKey',
+    badge: 'XE TAY GA • CỐP RỘNG ĐÔ THỊ',
+    isScooter: true,
+    scooterVariant: 'honda_lead',
+    lengthMeters: 1.84,
+    groundOffsetY: -0.68,
+    mass: 1450,
+    maxSpeed: 118,
+    nitroSpeed: 155,
+    torque: 7900,
+    nitroTorque: 12600,
+    defaultColor: 0x991b1b, // Deep Burgundy Red
+    plate: '43-C1 568.79',
+    paintMatchers: [],
+    desc: 'Mẫu xe tay ga quốc dân thân sau bầu rộng, mặt nạ chữ V crôm lướt êm qua phố đông Đà Nẵng.',
+  },
+  {
+    id: 'vespa',
+    brand: 'Vespa',
+    name: 'Vespa Primavera 150 ABS',
+    badge: 'Ý • MONOCOQUE CỔ ĐIỂN',
+    isScooter: true,
+    scooterVariant: 'vespa',
+    lengthMeters: 1.87,
+    groundOffsetY: -0.68,
+    mass: 1450,
+    maxSpeed: 124,
+    nitroSpeed: 162,
+    torque: 8200,
+    nitroTorque: 13000,
+    defaultColor: 0x5eead4, // Italian Mint Teal
+    plate: '43-C1 797.97',
+    paintMatchers: [],
+    desc: 'Tuyệt tác tay ga Ý thân ong bầu bĩnh, đèn pha tròn viền crôm, yên da nâu & cà-vạt trước.',
+  },
+  {
+    id: 'vinfast',
+    brand: 'VinFast',
+    name: 'Xe Máy Điện VinFast Evo200 / Klara',
+    badge: 'VIỆT NAM • XE MÁY ĐIỆN XANH',
+    isScooter: true,
+    scooterVariant: 'vinfast',
+    lengthMeters: 1.86,
+    groundOffsetY: -0.68,
+    mass: 1450,
+    maxSpeed: 115,
+    nitroSpeed: 154,
+    torque: 8400,
+    nitroTorque: 13400,
+    defaultColor: 0x0d9488, // VinFast Emerald Teal
+    plate: '43-MĐ1 686.86',
+    paintMatchers: [],
+    desc: 'Xe máy điện thông minh Việt Nam với dải LED cánh chim chữ V phát sáng & động cơ hub không ống xả.',
+  },
+];
+
+export const CAR_PAINTS = [
+  { name: 'Màu Hãng Mặc Định', hex: null },
+  { name: 'Đỏ Pha Lê (Soul Red)', hex: 0xb91c1c },
+  { name: 'Trắng Ngọc Trai (Pearl White)', hex: 0xf1f5f9 },
+  { name: 'Đen Bóng (Obsidian Black)', hex: 0x141619 },
+  { name: 'Xanh BMW Marina Blue', hex: 0x0284c7 },
+  { name: 'Xám Xi Măng (Wolf Gray)', hex: 0x64748b },
+  { name: 'Vàng Thể Thao (Giallo)', hex: 0xeab308 },
+];
+
+let sharedLoader = null;
+const gltfCache = new Map();
+
+function getGltfLoader() {
+  if (!sharedLoader) {
+    const draco = new DRACOLoader();
+    draco.setDecoderPath('/draco/gltf/');
+    sharedLoader = new GLTFLoader();
+    sharedLoader.setDRACOLoader(draco);
+    sharedLoader.setMeshoptDecoder(MeshoptDecoder);
+  }
+  return sharedLoader;
+}
+
+export function loadCarGltf(url) {
+  if (!gltfCache.has(url)) {
+    const loader = getGltfLoader();
+    gltfCache.set(
+      url,
+      new Promise((resolve, reject) => {
+        loader.load(url, resolve, undefined, reject);
+      })
+    );
+  }
+  return gltfCache.get(url);
+}
+
+/**
+ * Normalizes any automotive GLTF scene so:
+ *  - Forward axis points strictly along +X (matching cannon-es RaycastVehicle indexForwardAxis=0)
+ *  - Overall vehicle length equals `spec.lengthMeters`
+ *  - X and Z are centered at 0, and tire bottoms sit at `y = spec.groundOffsetY`
+ *  - Paintable body materials are collected for instant runtime recoloring
+ */
+export function buildNormalizedCarInstance(gltf, spec) {
+  const rootClone = gltf.scene.clone(true);
+  rootClone.updateMatrixWorld(true);
+
+  // 1. Determine intrinsic forward direction AND true wheelbase/lamp span from frontHint vs rearHint nodes
+  let yawFix = 0;
+  let measuredSpan = 0;
+  const frontObj = spec.frontHint ? findNodeFuzzy(rootClone, spec.frontHint) : null;
+  const rearObj = spec.rearHint ? findNodeFuzzy(rootClone, spec.rearHint) : null;
+
+  if (frontObj && rearObj) {
+    const fp = new THREE.Vector3();
+    const rp = new THREE.Vector3();
+    frontObj.getWorldPosition(fp);
+    rearObj.getWorldPosition(rp);
+    const fwd = fp.clone().sub(rp);
+    measuredSpan = Math.hypot(fwd.x, fwd.z);
+    if (measuredSpan > 0.01) {
+      const currentYaw = Math.atan2(-fwd.z, fwd.x);
+      yawFix = -currentYaw;
+    }
+  } else {
+    const preBox = new THREE.Box3().setFromObject(rootClone);
+    const preSize = preBox.getSize(new THREE.Vector3());
+    if (preSize.z > preSize.x) yawFix = Math.PI / 2;
+  }
+
+  const orientGroup = new THREE.Group();
+  orientGroup.rotation.y = yawFix;
+  orientGroup.add(rootClone);
+  orientGroup.updateMatrixWorld(true);
+
+  // 2. Scale using exact wheelbase/lamp refSpan so invisible Sketchfab floor planes never shrink the car!
+  let scale = 1.0;
+  if (measuredSpan > 0.05 && spec.refSpan) {
+    scale = spec.refSpan / measuredSpan;
+  } else {
+    const box = new THREE.Box3().setFromObject(orientGroup);
+    const size = box.getSize(new THREE.Vector3());
+    scale = spec.lengthMeters / Math.max(0.1, size.x);
+  }
+
+  const normalizedHolder = new THREE.Group();
+  orientGroup.scale.setScalar(scale);
+  orientGroup.updateMatrixWorld(true);
+
+  // Hide any oversized Sketchfab studio floor / backdrop mesh (> 6.8m after true car scaling) & compute tight car bounds
+  const carBox = new THREE.Box3();
+  const meshBox = new THREE.Box3();
+  const meshSize = new THREE.Vector3();
+  orientGroup.traverse((child) => {
+    if (!child.isMesh) return;
+    meshBox.setFromObject(child);
+    meshBox.getSize(meshSize);
+    if (meshSize.x > 6.8 || meshSize.z > 6.8) {
+      child.visible = false;
+      return;
+    }
+    carBox.union(meshBox);
+  });
+
+  if (carBox.isEmpty()) {
+    carBox.setFromObject(orientGroup);
+  }
+  const scaledCenter = carBox.getCenter(new THREE.Vector3());
+
+  orientGroup.position.x -= scaledCenter.x;
+  orientGroup.position.z -= scaledCenter.z;
+  orientGroup.position.y += spec.groundOffsetY - carBox.min.y;
+  normalizedHolder.add(orientGroup);
+
+  // 3. Upgrade & collect paintable body materials + shadow flags
+  const paintMaterials = [];
+  const finalSize = carBox.getSize(new THREE.Vector3());
+
+  rootClone.traverse((child) => {
+    if (!child.isMesh) return;
+    child.castShadow = true;
+    child.receiveShadow = true;
+
+    const mats = Array.isArray(child.material) ? child.material : [child.material];
+    const clonedMats = mats.map((m) => {
+      if (!m) return m;
+      const matName = (m.name || '').toLowerCase();
+      const meshName = (child.name || '').toLowerCase();
+      const isPaint =
+        spec.paintMatchers.some((pm) => matName.includes(pm)) ||
+        (spec.id === 'ferrari' && meshName === 'body');
+
+      if (isPaint) {
+        const phys = new THREE.MeshPhysicalMaterial({
+          color: spec.defaultColor,
+          metalness: 0.78,
+          roughness: 0.18,
+          clearcoat: 1.0,
+          clearcoatRoughness: 0.05,
+        });
+        phys.name = m.name;
+        paintMaterials.push(phys);
+        return phys;
+      }
+      return m;
+    });
+
+    child.material = Array.isArray(child.material) ? clonedMats : clonedMats[0];
+  });
+
+  return {
+    holder: normalizedHolder,
+    paintMaterials,
+    dimensions: finalSize,
+  };
+}
+
+function findNodeFuzzy(root, targetName) {
+  const exact = root.getObjectByName(targetName);
+  if (exact) return exact;
+  const lower = targetName.toLowerCase();
+  let found = null;
+  root.traverse((obj) => {
+    if (!found && obj.name && obj.name.toLowerCase().includes(lower)) {
+      found = obj;
+    }
+  });
+  return found;
+}

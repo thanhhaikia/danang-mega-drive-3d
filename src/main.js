@@ -1,0 +1,331 @@
+import * as THREE from 'three';
+import * as CANNON from 'cannon-es';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { MergedMapBuilder, REGIONS } from './world/mergedMapBuilder.js';
+import { LandmarksAndDams } from './world/landmarksAndDams.js';
+import { VietnamStreetscape } from './world/vietnamStreetscape.js';
+import { MultiSurfaceCar } from './vehicle/multiSurfaceCar.js';
+import { TrafficAndPoliceSystem } from './ai/trafficAndPolice.js';
+import { WebAudioSynth } from './audio/webAudioSynth.js';
+import { GpsMapAndTouchHUD } from './ui/gpsMapAndTouchHUD.js';
+
+const canvas = document.getElementById('game-canvas');
+const renderer = new THREE.WebGLRenderer({
+  canvas,
+  antialias: true,
+  powerPreference: 'high-performance',
+});
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.08;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.setSize(window.innerWidth, window.innerHeight);
+
+const scene = new THREE.Scene();
+const pmremGenerator = new THREE.PMREMGenerator(renderer);
+scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 1.15;
+pmremGenerator.dispose();
+
+const camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.35, 2200);
+
+const world = new CANNON.World({
+  gravity: new CANNON.Vec3(0, -18, 0),
+});
+world.broadphase = new CANNON.SAPBroadphase(world);
+world.defaultContactMaterial.friction = 0.25;
+world.defaultContactMaterial.restitution = 0.15;
+
+const groundMaterial = new CANNON.Material('ground');
+const vehicleMaterial = new CANNON.Material('vehicle');
+world.addContactMaterial(
+  new CANNON.ContactMaterial(groundMaterial, vehicleMaterial, {
+    friction: 0.2,
+    restitution: 0.12,
+  })
+);
+
+// Subsystems
+const audio = new WebAudioSynth();
+const mapBuilder = new MergedMapBuilder(scene, world, groundMaterial);
+const landmarks = new LandmarksAndDams(mapBuilder);
+const streetscape = new VietnamStreetscape(mapBuilder);
+const trafficSystem = new TrafficAndPoliceSystem(mapBuilder, audio);
+const playerCar = new MultiSurfaceCar(scene, world, vehicleMaterial, (impactSpeed, hitBody) => {
+  audio.playImpact(Math.min(1, impactSpeed / 22));
+  trafficSystem.onPlayerCollision(impactSpeed, hitBody);
+});
+
+// 3D Sky Beacon for active GPS Destination
+const gpsBeacon = new THREE.Mesh(
+  new THREE.CylinderGeometry(4.0, 4.0, 220, 16, 1, true),
+  new THREE.MeshBasicMaterial({
+    color: 0x22d3ee,
+    transparent: true,
+    opacity: 0.38,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  })
+);
+gpsBeacon.visible = false;
+scene.add(gpsBeacon);
+
+let activeGpsRegion = null;
+let activeGpsPath = [];
+
+// Ambient night drizzle around camera
+const rainCount = 280;
+const rainPositions = new Float32Array(rainCount * 3);
+for (let i = 0; i < rainCount; i++) {
+  rainPositions[i * 3] = (Math.random() - 0.5) * 70;
+  rainPositions[i * 3 + 1] = Math.random() * 26;
+  rainPositions[i * 3 + 2] = (Math.random() - 0.5) * 70;
+}
+const rainGeo = new THREE.BufferGeometry();
+rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPositions, 3));
+const rainPoints = new THREE.Points(
+  rainGeo,
+  new THREE.PointsMaterial({ color: 0x93c5fd, size: 0.22, transparent: true, opacity: 0.4 })
+);
+rainPoints.visible = false;
+scene.add(rainPoints);
+
+const hud = new GpsMapAndTouchHUD({
+  onFirstInteraction: () => audio.unlock(),
+  onSelectCarBrand: (brandId) => {
+    const spec = playerCar.selectCarBrand(brandId);
+    hud.showBanner(`ĐÃ CHỌN XE: ${spec.name} (${spec.plate})`, '#facc15');
+  },
+  onQualityChange: (profile) => applyQualityProfile(profile),
+  onAtmosphereChange: (mode) => {
+    mapBuilder.setAtmosphere(mode);
+    scene.environmentIntensity = mode === 'day' ? 1.15 : mode === 'sunset' ? 1.2 : 0.88;
+    rainPoints.visible = mode === 'night' && currentQuality === 'high';
+  },
+  onCyclePaint: () => {
+    const paintName = playerCar.cyclePaintColor();
+    hud.showBanner(`MÀU SƠN XE: ${paintName}`, '#facc15');
+  },
+  onToggleMute: () => {
+    audio.unlock();
+    return audio.toggleMute();
+  },
+  onCycleCamera: () => {
+    const mode = playerCar.cycleCamera();
+    hud.showBanner(['Góc nhìn Đuôi xe', 'Góc nhìn Rộng', 'Góc nhìn Nắp capo'][mode], '#38bdf8');
+  },
+  onToggleBridge: () => {
+    const open = landmarks.triggerSongHanBridge();
+    hud.showBanner(
+      open ? 'CẦU SÔNG HÀN ĐANG QUAY MỞ NHỊP GIỮA!' : 'CẦU SÔNG HÀN ĐANG ĐÓNG NHỊP',
+      '#f59e0b'
+    );
+  },
+  onTriggerFire: () => {
+    landmarks.triggerDragonFire();
+    hud.showBanner('CẦU RỒNG PHUN LỬA!', '#fb923c');
+  },
+  onToggleSpillway: () => {
+    const open = landmarks.triggerSpillway();
+    hud.showBanner(
+      open ? 'CẦU RỒNG ĐANG PHUN NƯỚC — MẶT CẦU ƯỚT TRƠN!' : 'ĐÃ TẮT PHUN NƯỚC CẦU RỒNG',
+      '#2dd4bf'
+    );
+  },
+  onResetCar: () => {
+    playerCar.respawnNearestRoad();
+    hud.showBanner('ĐÃ ĐƯA XE TRỞ LẠI ĐƯỜNG CHÍNH', '#38bdf8');
+  },
+  onSelectGpsRegion: (regionId) => {
+    const region = REGIONS.find((r) => r.id === regionId);
+    if (!region) return;
+    activeGpsRegion = region;
+    activeGpsPath = mapBuilder.computeGpsPath(playerCar.chassisBody.position, regionId);
+    gpsBeacon.visible = true;
+    gpsBeacon.position.set(region.spawn.x, 110, region.spawn.z);
+    hud.showBanner(`GPS ĐÃ ĐẶT: ${region.name}`, '#22d3ee');
+  },
+  onFastTravelRegion: (regionId) => {
+    const region = REGIONS.find((r) => r.id === regionId);
+    if (!region) return;
+    playerCar.teleportTo(region.spawn.x, region.spawn.y + 0.4, region.spawn.z, region.spawn.yaw);
+    activeGpsRegion = null;
+    activeGpsPath = [];
+    gpsBeacon.visible = false;
+    mapBuilder.updateChunks(playerCar.chassisBody.position);
+    hud.showBanner(`ĐÃ DỊCH CHUYỂN TỚI: ${region.name}`, '#34d399');
+  },
+  onClearGps: () => {
+    activeGpsRegion = null;
+    activeGpsPath = [];
+    gpsBeacon.visible = false;
+  },
+});
+
+let currentQuality = hud.qualityProfile;
+function applyQualityProfile(profile) {
+  currentQuality = profile;
+  const high = profile === 'high';
+  renderer.setPixelRatio(high ? Math.min(window.devicePixelRatio || 1, 2) : 1);
+  renderer.shadowMap.enabled = high;
+  renderer.shadowMap.needsUpdate = true;
+  mapBuilder.setQualityProfile(profile);
+  trafficSystem.setQualityProfile(profile);
+  mapBuilder.updateChunks(playerCar.chassisBody.position);
+  rainPoints.visible = high && mapBuilder.atmosphere === 'night';
+}
+applyQualityProfile(currentQuality);
+
+landmarks.onDragonFireCallback = () => audio.playDragonFire();
+landmarks.onTollSmash = () => trafficSystem.triggerTollSmashWanted();
+landmarks.onPrototypeHeist = () => {
+  playerCar.upgradeToPrototype();
+  hud.setSelectedCarBrand('ferrari');
+  trafficSystem.triggerPrototypeHeistWanted();
+};
+landmarks.onSpillwayChanged = (open) => {
+  if (open && landmarks.getDamDistance(playerCar.chassisBody.position) < 350) {
+    hud.showBanner('CẦU RỒNG ĐANG PHUN NƯỚC MÙ SƯƠNG!', '#2dd4bf');
+  }
+};
+
+trafficSystem.onWantedChanged = (stars, evading) => hud.setWanted(stars, evading);
+trafficSystem.onEventBanner = (msg, col) => hud.showBanner(msg, col);
+
+playerCar.onStuntJump = (_jumpType, dist) => {
+  trafficSystem.cash += 500;
+  audio.playStuntChime();
+  hud.showBanner(`CẦU SÔNG HÀN STUNT JUMP ${dist}m! +$500`, '#38bdf8');
+};
+playerCar.onTougeScore = (reward, combo) => {
+  trafficSystem.cash += reward;
+  audio.playStuntChime();
+  hud.showBanner(`TOUGE DRIFT SƠN TRÀ x${combo}! +$${reward}`, '#c084fc');
+};
+playerCar.onWaterRescue = () => {
+  hud.showBanner('RƠI XUỐNG SÔNG HÀN / BIỂN — ĐÃ CỨU HỘ LÊN BỜ!', '#f97316');
+};
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  applyQualityProfile(currentQuality);
+});
+
+let driftRewardAccum = 0;
+let chunkTimer = 0;
+let lastRegionId = 'caurong';
+let lastTime = performance.now();
+let elapsed = 0;
+const tmpFwd = new CANNON.Vec3();
+
+function animate(now) {
+  requestAnimationFrame(animate);
+  const rawDt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+  lastTime = now;
+  const dt = rawDt * playerCar.slowMoScale;
+  elapsed += dt;
+
+  const input = hud.getInput();
+  const pPos = playerCar.chassisBody.position;
+  const spillwayOpen = landmarks.isSpillwayOpen();
+  const isSongHanOpen = landmarks.isSongHanOpen();
+  const surface = mapBuilder.getSurfaceType(pPos.x, pPos.z, spillwayOpen);
+  const region = mapBuilder.getRegionAt(pPos.x, pPos.z);
+
+  if (region.id !== lastRegionId) {
+    lastRegionId = region.id;
+    hud.showBanner(`ĐANG VÀO: ${region.name}`, region.color);
+  }
+
+  chunkTimer += rawDt;
+  if (chunkTimer >= 0.25) {
+    chunkTimer = 0;
+    mapBuilder.updateChunks(pPos);
+    if (activeGpsRegion) {
+      const distGoal = Math.hypot(pPos.x - activeGpsRegion.spawn.x, pPos.z - activeGpsRegion.spawn.z);
+      if (distGoal < 42) {
+        hud.showBanner(`ĐÃ TỚI ĐÍCH GPS: ${activeGpsRegion.name}!`, '#4ade80');
+        activeGpsRegion = null;
+        activeGpsPath = [];
+        gpsBeacon.visible = false;
+      }
+    }
+  }
+
+  playerCar.update(dt, elapsed, input, surface, isSongHanOpen, region.id === 'sontra');
+  mapBuilder.update(dt, elapsed, pPos);
+  landmarks.update(dt, elapsed, pPos);
+  streetscape.update(rawDt, elapsed, mapBuilder.atmosphere, pPos);
+  trafficSystem.update(dt, elapsed, playerCar, isSongHanOpen);
+  world.step(1 / 60, dt, 4);
+
+  if (region.id !== 'sontra') {
+    if (playerCar.driftIntensity > 0.45) {
+      driftRewardAccum += dt * playerCar.speedKmh * 0.25;
+    } else if (driftRewardAccum > 40) {
+      const bonus = Math.round(driftRewardAccum / 10) * 10;
+      trafficSystem.cash += bonus;
+      hud.showBanner(`DRIFT ĐỈNH! +$${bonus}`, '#facc15');
+      driftRewardAccum = 0;
+    } else {
+      driftRewardAccum = Math.max(0, driftRewardAccum - dt * 20);
+    }
+  }
+
+  if (rainPoints.visible) {
+    rainPoints.position.set(pPos.x, 0, pPos.z);
+    const posArr = rainGeo.attributes.position.array;
+    for (let i = 0; i < rainCount; i++) {
+      posArr[i * 3 + 1] -= dt * 28;
+      if (posArr[i * 3 + 1] < 0) posArr[i * 3 + 1] = 26;
+    }
+    rainGeo.attributes.position.needsUpdate = true;
+  }
+
+  audio.update({
+    speedKmh: playerCar.speedKmh,
+    throttle: input.throttle,
+    driftIntensity: playerCar.driftIntensity,
+    nitroActive: playerCar.nitroActive,
+    nearestPoliceDist: trafficSystem.nearestPoliceDist,
+    wantedStars: trafficSystem.wantedStars,
+    surfaceType: surface,
+    damDist: landmarks.getDamDistance(pPos),
+    spillwayOpen,
+  });
+
+  playerCar.updateCamera(camera, rawDt);
+
+  tmpFwd.set(1, 0, 0);
+  playerCar.chassisBody.quaternion.vmult(tmpFwd, tmpFwd);
+  const heading = Math.atan2(tmpFwd.z, tmpFwd.x);
+  const reverse = tmpFwd.dot(playerCar.chassisBody.velocity) < -1.5;
+
+  hud.update(rawDt, {
+    speedKmh: playerCar.speedKmh,
+    reverse,
+    nitro: playerCar.nitro,
+    health: playerCar.health,
+    cash: trafficSystem.cash,
+    regionName: region.name,
+    surfaceType: surface,
+    isSongHanOpen,
+    isSpillwayOpen: spillwayOpen,
+    tougeScore: playerCar.tougeScore,
+    tougeCombo: playerCar.tougeCombo,
+    wantedStars: trafficSystem.wantedStars,
+    playerPos: pPos,
+    playerHeading: heading,
+    policePositions: trafficSystem.getPolicePositions(),
+    gpsPath: activeGpsPath,
+    heistCompleted: landmarks.heistCompleted,
+    satelliteCanvas: mapBuilder.satelliteCanvas,
+    gisRoads: mapBuilder.gisData ? mapBuilder.gisData.roads : null,
+  });
+
+  renderer.render(scene, camera);
+}
+
+hud.showBanner('ĐƯỜNG PHỐ 3D THỰC TẾ: NHẤN V CHỌN Ô TÔ / XE MÁY (SH, LEAD, VESPA, VINFAST) • NHẤN M ĐẾN QL1A NÚI THÀNH', '#facc15');
+requestAnimationFrame(animate);

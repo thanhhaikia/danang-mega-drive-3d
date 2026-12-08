@@ -1,0 +1,631 @@
+import * as THREE from 'three';
+import * as CANNON from 'cannon-es';
+import {
+  addSmoothRampBox,
+  BRIDGE_DECK_Y,
+  COLLISION_GROUPS,
+  createNeonSignTexture,
+  DEOLE_WAYPOINTS,
+  GARAGE_NORTH_POS,
+  GARAGE_POS,
+  getHanRiverEdges,
+  PROTOTYPE_HEIST_POS,
+  TOLL_BOOTH_POS,
+} from './mergedMapBuilder.js';
+import { loadFerrariModel } from '../vehicle/multiSurfaceCar.js';
+
+export class LandmarksAndDams {
+  constructor(mapBuilder) {
+    this.map = mapBuilder;
+    this.scene = mapBuilder.scene;
+    this.world = mapBuilder.world;
+    this.groundMat = mapBuilder.groundMaterial;
+
+    this.dynamicProps = [];
+    this.tollBroken = false;
+
+    // Dragon Bridge state (Fire + Water Show!)
+    this.dragonLedMat = null;
+    this.dragonFireLight = null;
+    this.dragonFireParticles = [];
+    this.dragonFireTimer = 7.0;
+    this.dragonFireActiveTime = 0;
+    this.onDragonFireCallback = null;
+
+    // Dragon Water Spray / Spillway state (KeyG)
+    this.spillwayOpen = false;
+    this.spillwayTimer = 22.0;
+    this.spillwayParticles = [];
+    this.spillwayMistMesh = null;
+    this.onSpillwayChanged = null;
+
+    // Song Han Swing Bridge state (KeyB)
+    this.swingSpanGroup = null;
+    this.swingSpanBody = null;
+    this.songHanBaseYaw = Math.atan2(62, 458); // exact real ENE azimuth!
+    this.songHanOpen = false;
+    this.songHanTimer = 26.0;
+    this.songHanAngle = 0;
+    this.swingWarningLights = [];
+
+    // Garages & Supercar Marina Showroom
+    this.garageRings = [];
+    this.prototypeCarGroup = null;
+    this.prototypeRing = null;
+    this.heistCompleted = false;
+
+    this.onTollSmash = null;
+    this.onPrototypeHeist = null;
+
+    this._buildRiverSafetyCurbs();
+    this._buildDragonBridgeRealGPS();
+    this._buildSongHanBridgeRealGPS();
+    this._buildTranThiLySailBridgeRealGPS();
+    this._buildAdminCenterRealGPS();
+    this._buildSonTraCoastalPass();
+    this._buildMarinaAndTollPlaza();
+    this._buildGarages();
+  }
+
+  _buildRiverSafetyCurbs() {
+    // Low riverside promenade railings along Bach Dang (West) & Tran Hung Dao (East), leaving wide openings at the 3 bridges
+    const railMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.6 });
+    const bridgeGapsZ = [-1228, -8, 1192];
+    const zSteps = 44;
+    const zMin = -2600;
+    const zMax = 2400;
+
+    for (let i = 0; i < zSteps; i++) {
+      const z0 = zMin + (i / zSteps) * (zMax - zMin);
+      const z1 = zMin + ((i + 1) / zSteps) * (zMax - zMin);
+      const zm = (z0 + z1) * 0.5;
+      if (bridgeGapsZ.some((bz) => Math.abs(zm - bz) < 85)) continue;
+
+      const [w0, e0] = getHanRiverEdges(z0);
+      const [w1, e1] = getHanRiverEdges(z1);
+
+      for (const [xA, xB] of [
+        [w0 - 2, w1 - 2],
+        [e0 + 2, e1 + 2],
+      ]) {
+        const dx = xB - xA;
+        const dz = z1 - z0;
+        const len = Math.hypot(dx, dz);
+        const yaw = Math.atan2(-dz, dx);
+        const cx = (xA + xB) * 0.5;
+        const cz = (z0 + z1) * 0.5;
+
+        this.map.addStaticBox(cx, 0.45, cz, len * 0.5, 0.5, 0.45, COLLISION_GROUPS.WALL, 0, yaw);
+        const curb = new THREE.Mesh(new THREE.BoxGeometry(len, 0.85, 0.8), railMat);
+        curb.position.set(cx, 0.42, cz);
+        curb.rotation.y = yaw;
+        this.map.horizonGroup.add(curb);
+      }
+    }
+  }
+
+  _buildDragonBridgeRealGPS() {
+    // Exact OSM GPS span: West (-360, 6) -> (-290, 3.5) -> East (370, -18) -> (440, -20.5)
+    const g = this.map.horizonGroup;
+    const yDeck = BRIDGE_DECK_Y;
+    const halfW = 13.5;
+    const railMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.5, metalness: 0.4 });
+
+    addSmoothRampBox(this.world, g, this.groundMat, this.map.roadMat, -360, 0, 6, -290, yDeck, 3.5, halfW, railMat);
+    addSmoothRampBox(this.world, g, this.groundMat, this.map.roadMat, -290, yDeck, 3.5, 370, yDeck, -18, halfW, railMat);
+    addSmoothRampBox(this.world, g, this.groundMat, this.map.roadMat, 370, yDeck, -18, 440, 0, -20.5, halfW, railMat);
+
+    // River concrete piers
+    const pierMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.8 });
+    for (const t of [0.18, 0.38, 0.62, 0.82]) {
+      const px = -290 + (370 - -290) * t;
+      const pz = 3.5 + (-18 - 3.5) * t;
+      const pier = new THREE.Mesh(new THREE.BoxGeometry(8, 8, 22), pierMat);
+      pier.position.set(px, 0.4, pz);
+      g.add(pier);
+    }
+
+    // Iconic 666m Golden Steel Undulating Dragon Arches along real bridge azimuth!
+    this.dragonLedMat = new THREE.MeshStandardMaterial({
+      color: 0xfacc15,
+      emissive: new THREE.Color(0xf59e0b),
+      emissiveIntensity: 0.9,
+      metalness: 0.55,
+      roughness: 0.25,
+    });
+
+    const pts = [];
+    const archWaves = 5;
+    for (let i = 0; i <= 80; i++) {
+      const t = i / 80;
+      const x = -275 + t * 630;
+      const zBase = 3.0 + t * -20.5;
+      const wy = yDeck + 3.5 + Math.abs(Math.sin(t * Math.PI * archWaves)) * 18.0;
+      const wz = zBase + Math.sin(t * Math.PI * archWaves) * 2.8;
+      pts.push(new THREE.Vector3(x, wy, wz));
+    }
+    const curve = new THREE.CatmullRomCurve3(pts);
+    const bodyTube = new THREE.Mesh(new THREE.TubeGeometry(curve, 140, 1.85, 10, false), this.dragonLedMat);
+    bodyTube.castShadow = true;
+    g.add(bodyTube);
+
+    // Vertical arch hangers down to median
+    for (let i = 4; i < pts.length - 4; i += 4) {
+      const p = pts[i];
+      const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.4, p.y - yDeck, 6), this.dragonLedMat);
+      strut.position.set(p.x, (p.y + yDeck) * 0.5, p.z);
+      g.add(strut);
+    }
+
+    // Dragon Head on East End (x = +358, z = -17.6) facing East toward Võ Văn Kiệt & Biển Mỹ Khê
+    const head = new THREE.Group();
+    head.position.set(358, yDeck + 11.5, -17.6);
+    const snout = new THREE.Mesh(new THREE.ConeGeometry(3.6, 10.5, 6), this.dragonLedMat);
+    snout.rotation.z = -Math.PI / 2;
+    snout.position.x = 3.8;
+    const crest = new THREE.Mesh(new THREE.BoxGeometry(6.2, 4.4, 4.4), this.dragonLedMat);
+    const hornL = new THREE.Mesh(new THREE.ConeGeometry(0.8, 5.5, 5), this.dragonLedMat);
+    hornL.position.set(-2.2, 3.6, -1.6);
+    hornL.rotation.z = 0.5;
+    const hornR = hornL.clone();
+    hornR.position.z = 1.6;
+    head.add(snout, crest, hornL, hornR);
+    g.add(head);
+
+    this.dragonFireLight = new THREE.PointLight(0xff5500, 0, 110, 1.4);
+    this.dragonFireLight.position.set(368, yDeck + 12, -18);
+    g.add(this.dragonFireLight);
+
+    const fireGeo = new THREE.SphereGeometry(1.3, 7, 7);
+    for (let i = 0; i < 26; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: i % 2 === 0 ? 0xff6600 : 0xffe033,
+        transparent: true,
+        opacity: 0,
+      });
+      const m = new THREE.Mesh(fireGeo, mat);
+      m.visible = false;
+      this.scene.add(m);
+      this.dragonFireParticles.push({ mesh: m, life: 0, maxLife: 1, vel: new THREE.Vector3() });
+    }
+
+    // Water Mist Show Particles (KeyG: Cầu Rồng Phun Nước!)
+    const dropGeo = new THREE.SphereGeometry(1.35, 6, 6);
+    for (let i = 0; i < 32; i++) {
+      const m = new THREE.Mesh(
+        dropGeo,
+        new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0 })
+      );
+      m.visible = false;
+      this.scene.add(m);
+      this.spillwayParticles.push({ mesh: m, life: 0, maxLife: 1, vel: new THREE.Vector3() });
+    }
+
+    this.spillwayMistMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(110, 8, 34),
+      new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0, depthWrite: false })
+    );
+    this.spillwayMistMesh.position.set(345, yDeck + 3.8, -17);
+    this.spillwayMistMesh.visible = false;
+    g.add(this.spillwayMistMesh);
+
+    const sign = new THREE.Mesh(
+      new THREE.PlaneGeometry(20, 4.8),
+      new THREE.MeshBasicMaterial({ map: createNeonSignTexture('CẦU RỒNG • ĐÀ NẴNG', '#140c02', '#facc15'), side: THREE.DoubleSide })
+    );
+    sign.position.set(-292, yDeck + 9.5, 3.5);
+    sign.rotation.y = -Math.PI / 2;
+    g.add(sign);
+  }
+
+  _buildSongHanBridgeRealGPS() {
+    // Exact OSM GPS span: (-325,0,-1188) -> (-260,4.4,-1197) -> (198,4.4,-1259) -> (262,0,-1267)
+    const g = this.map.horizonGroup;
+    const yDeck = BRIDGE_DECK_Y;
+    const halfW = 10.5;
+    const railMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.5 });
+
+    // West ramp & fixed West span up to (-70, -1222.7)
+    addSmoothRampBox(this.world, g, this.groundMat, this.map.roadMat, -325, 0, -1188, -260, yDeck, -1197, halfW, railMat);
+    addSmoothRampBox(this.world, g, this.groundMat, this.map.roadMat, -260, yDeck, -1197, -70, yDeck, -1222.7, halfW, railMat);
+
+    // Fixed East span from (+8, -1233.3) to (+198, -1259) & East ramp
+    addSmoothRampBox(this.world, g, this.groundMat, this.map.roadMat, 8, yDeck, -1233.3, 198, yDeck, -1259, halfW, railMat);
+    addSmoothRampBox(this.world, g, this.groundMat, this.map.roadMat, 198, yDeck, -1259, 262, 0, -1267, halfW, railMat);
+
+    // Central Cable-Stayed Swing Span centered at (-31, yDeck, -1228), length 79m!
+    const pivotX = -31;
+    const pivotZ = -1228;
+    this.swingSpanGroup = new THREE.Group();
+    this.swingSpanGroup.position.set(pivotX, yDeck - 0.625, pivotZ);
+    this.swingSpanGroup.rotation.y = this.songHanBaseYaw;
+
+    const swingDeck = new THREE.Mesh(new THREE.BoxGeometry(79, 1.25, halfW * 2), this.map.roadMat);
+    this.swingSpanGroup.add(swingDeck);
+
+    const pylonMat = new THREE.MeshStandardMaterial({
+      color: 0xf8fafc,
+      emissive: 0x38bdf8,
+      emissiveIntensity: 0.45,
+      roughness: 0.35,
+    });
+    for (const pz of [-halfW + 0.8, halfW - 0.8]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(2.6, 30, 1.6), pylonMat);
+      leg.position.set(0, 14.5, pz);
+      this.swingSpanGroup.add(leg);
+    }
+    const cross = new THREE.Mesh(new THREE.BoxGeometry(2.8, 2.2, halfW * 2), pylonMat);
+    cross.position.set(0, 27.5, 0);
+    this.swingSpanGroup.add(cross);
+
+    const cableMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+    for (const dir of [-1, 1]) {
+      for (let k = 1; k <= 5; k++) {
+        for (const pz of [-halfW + 0.8, halfW - 0.8]) {
+          const geo = new THREE.TubeGeometry(
+            new THREE.LineCurve3(new THREE.Vector3(0, 26.5, pz), new THREE.Vector3(dir * k * 7.2, 0.8, pz)),
+            4,
+            0.12,
+            4,
+            false
+          );
+          this.swingSpanGroup.add(new THREE.Mesh(geo, cableMat));
+        }
+      }
+    }
+    g.add(this.swingSpanGroup);
+    this.swingSpanBody = this.map.addStaticBox(
+      pivotX,
+      yDeck - 0.625,
+      pivotZ,
+      39.5,
+      0.625,
+      halfW,
+      COLLISION_GROUPS.GROUND,
+      0,
+      this.songHanBaseYaw
+    );
+
+    const sign = new THREE.Mesh(
+      new THREE.PlaneGeometry(18, 4.4),
+      new THREE.MeshBasicMaterial({ map: createNeonSignTexture('CẦU SÔNG HÀN', '#06182c', '#38bdf8'), side: THREE.DoubleSide })
+    );
+    sign.position.set(-262, yDeck + 8.5, -1197);
+    sign.rotation.y = -Math.PI / 2;
+    g.add(sign);
+  }
+
+  _buildTranThiLySailBridgeRealGPS() {
+    // Exact OSM GPS span: (-160,0,1254) -> (-92,4.6,1244) -> (595,4.6,1147) -> (665,0,1137)
+    const g = this.map.horizonGroup;
+    const yDeck = 4.6;
+    const halfW = 13.0;
+    const railMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.5 });
+
+    addSmoothRampBox(this.world, g, this.groundMat, this.map.roadMat, -160, 0, 1254, -92, yDeck, 1244, halfW, railMat);
+    addSmoothRampBox(this.world, g, this.groundMat, this.map.roadMat, -92, yDeck, 1244, 595, yDeck, 1147, halfW, railMat);
+    addSmoothRampBox(this.world, g, this.groundMat, this.map.roadMat, 595, yDeck, 1147, 665, 0, 1137, halfW, railMat);
+
+    // Iconic 145m Tilted Sail Pylon at center (245, 0, 1196) leaning 12° West!
+    const sailGroup = new THREE.Group();
+    sailGroup.position.set(245, yDeck, 1196);
+    sailGroup.rotation.y = Math.atan2(97, 687);
+
+    const pylonMat = new THREE.MeshStandardMaterial({
+      color: 0xf8fafc,
+      emissive: 0xf43f5e,
+      emissiveIntensity: 0.35,
+      roughness: 0.3,
+    });
+    const pylon = new THREE.Mesh(new THREE.CylinderGeometry(2.2, 4.4, 118, 10), pylonMat);
+    pylon.position.set(-12, 56, 0);
+    pylon.rotation.z = 0.21; // 12-degree tilt!
+    sailGroup.add(pylon);
+
+    // Red/White Sail Stay Cables fanning across deck
+    const redCable = new THREE.MeshBasicMaterial({ color: 0xf43f5e });
+    for (let i = -8; i <= 10; i++) {
+      if (i === 0) continue;
+      const topH = 42 + Math.abs(i) * 6.5;
+      const topX = -Math.sin(0.21) * topH;
+      const topY = Math.cos(0.21) * topH;
+      const geo = new THREE.TubeGeometry(
+        new THREE.LineCurve3(new THREE.Vector3(topX, topY, 0), new THREE.Vector3(i * 22, 0.8, 0)),
+        4,
+        0.13,
+        4,
+        false
+      );
+      sailGroup.add(new THREE.Mesh(geo, redCable));
+    }
+    g.add(sailGroup);
+
+    const sign = new THREE.Mesh(
+      new THREE.PlaneGeometry(19, 4.4),
+      new THREE.MeshBasicMaterial({ map: createNeonSignTexture('CẦU TRẦN THỊ LÝ', '#260814', '#fb7185'), side: THREE.DoubleSide })
+    );
+    sign.position.set(-95, yDeck + 8.5, 1244);
+    sign.rotation.y = -Math.PI / 2;
+    g.add(sign);
+  }
+
+  _buildAdminCenterRealGPS() {
+    // Exact GPS of Trung tâm Hành chính Đà Nẵng: (-336, 0, -1836), height 166.8m!
+    const g = this.map.horizonGroup;
+    const admin = new THREE.Group();
+    admin.position.set(-336, 0, -1836);
+    const glassMat = new THREE.MeshPhysicalMaterial({
+      color: 0x0284c7,
+      emissive: 0x0ea5e9,
+      emissiveIntensity: 0.25,
+      roughness: 0.12,
+      metalness: 0.85,
+      clearcoat: 1.0,
+    });
+    const d1 = new THREE.Mesh(new THREE.CylinderGeometry(24, 21, 38, 24), glassMat);
+    d1.position.y = 19;
+    const d2 = new THREE.Mesh(new THREE.CylinderGeometry(22, 24, 68, 24), glassMat);
+    d2.position.y = 72;
+    const d3 = new THREE.Mesh(new THREE.CylinderGeometry(11, 22, 56, 24), glassMat);
+    d3.position.y = 134;
+    admin.add(d1, d2, d3);
+
+    const ringMat = new THREE.MeshBasicMaterial({ color: 0x7dd3fc });
+    for (let y = 20; y <= 155; y += 18) {
+      const r = y < 105 ? 24.2 : 22 - ((y - 105) / 56) * 10.5;
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(r, 0.35, 6, 24), ringMat);
+      ring.rotation.x = Math.PI / 2;
+      ring.position.y = y;
+      admin.add(ring);
+    }
+    g.add(admin);
+    this.map.addStaticBox(-336, 40, -1836, 22, 40, 22, COLLISION_GROUPS.WALL);
+  }
+
+  _buildSonTraCoastalPass() {
+    const g = this.map.horizonGroup;
+    const railMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.4, metalness: 0.65 });
+    const cliffMat = new THREE.MeshStandardMaterial({ color: 0x1e3a28, roughness: 0.94 });
+
+    for (let i = 0; i < DEOLE_WAYPOINTS.length - 1; i++) {
+      const a = DEOLE_WAYPOINTS[i];
+      const b = DEOLE_WAYPOINTS[i + 1];
+      addSmoothRampBox(this.world, g, this.groundMat, this.map.roadMat, a.x, a.y, a.z, b.x, b.y, b.z, 9.5, railMat);
+
+      const my = (a.y + b.y) * 0.5;
+      if (my > 1.5) {
+        const pillar = new THREE.Mesh(new THREE.BoxGeometry(22, my, 18), cliffMat);
+        pillar.position.set((a.x + b.x) * 0.5, my * 0.5 - 0.8, (a.z + b.z) * 0.5);
+        g.add(pillar);
+      }
+    }
+    for (let i = 1; i < DEOLE_WAYPOINTS.length - 1; i++) {
+      const p = DEOLE_WAYPOINTS[i];
+      this.map.addStaticBox(p.x, p.y - 0.625, p.z, 11.5, 0.625, 11.5, COLLISION_GROUPS.GROUND);
+      const pad = new THREE.Mesh(new THREE.BoxGeometry(23, 1.25, 23), this.map.roadMat);
+      pad.position.set(p.x, p.y - 0.625, p.z);
+      g.add(pad);
+    }
+  }
+
+  _buildMarinaAndTollPlaza() {
+    const g = this.map.horizonGroup;
+
+    // Cá Chép Hóa Rồng Marina Supercar Turntable (East Bank Tran Hung Dao)
+    this.prototypeRing = new THREE.Mesh(
+      new THREE.RingGeometry(4.6, 5.8, 28),
+      new THREE.MeshBasicMaterial({ color: 0xf43f5e, side: THREE.DoubleSide })
+    );
+    this.prototypeRing.rotation.x = -Math.PI / 2;
+    this.prototypeRing.position.set(PROTOTYPE_HEIST_POS.x, 0.1, PROTOTYPE_HEIST_POS.z);
+    g.add(this.prototypeRing);
+
+    this.prototypeCarGroup = new THREE.Group();
+    this.prototypeCarGroup.position.set(PROTOTYPE_HEIST_POS.x, 0.12, PROTOTYPE_HEIST_POS.z);
+    loadFerrariModel()
+      .then((gltf) => {
+        const showcaseCar = gltf.scene.children[0].clone(true);
+        const goldPaint = new THREE.MeshPhysicalMaterial({
+          color: 0xfacc15,
+          metalness: 0.9,
+          roughness: 0.14,
+          clearcoat: 1.0,
+          clearcoatRoughness: 0.03,
+        });
+        const body = showcaseCar.getObjectByName('body');
+        if (body) body.material = goldPaint;
+        this.prototypeCarGroup.add(showcaseCar);
+      })
+      .catch(() => {});
+    g.add(this.prototypeCarGroup);
+
+    // Breakable Airport Check Gate Arms on Nguyễn Văn Linh
+    const armGeo = new THREE.BoxGeometry(0.28, 0.28, 7.5);
+    const armMat = new THREE.MeshStandardMaterial({ color: 0xef4444 });
+    for (const dz of [-4.5, 4.5]) {
+      const body = new CANNON.Body({
+        mass: 10,
+        material: this.groundMat,
+        collisionFilterGroup: COLLISION_GROUPS.PROP,
+        collisionFilterMask: COLLISION_GROUPS.GROUND | COLLISION_GROUPS.VEHICLE,
+      });
+      body.addShape(new CANNON.Box(new CANNON.Vec3(0.16, 0.16, 3.7)));
+      body.position.set(TOLL_BOOTH_POS.x, 1.25, TOLL_BOOTH_POS.z + dz);
+      body.sleep();
+      this.world.addBody(body);
+
+      const mesh = new THREE.Mesh(armGeo, armMat);
+      this.scene.add(mesh);
+      this.dynamicProps.push({ body, mesh });
+
+      body.addEventListener('collide', (e) => {
+        if (!this.tollBroken && e.body && e.body.mass > 800) {
+          this.tollBroken = true;
+          if (this.onTollSmash) this.onTollSmash();
+        }
+      });
+    }
+  }
+
+  _buildGarages() {
+    for (const gp of [GARAGE_POS, GARAGE_NORTH_POS]) {
+      const archMat = new THREE.MeshStandardMaterial({ color: 0x064e3b, emissive: 0x10b981, emissiveIntensity: 0.65 });
+      const l = new THREE.Mesh(new THREE.BoxGeometry(1.2, 6, 1.2), archMat);
+      l.position.set(gp.x - 6, 3, gp.z);
+      const r = new THREE.Mesh(new THREE.BoxGeometry(1.2, 6, 1.2), archMat);
+      r.position.set(gp.x + 6, 3, gp.z);
+      const top = new THREE.Mesh(new THREE.BoxGeometry(14, 1.6, 1.4), archMat);
+      top.position.set(gp.x, 6.4, gp.z);
+      const sign = new THREE.Mesh(
+        new THREE.PlaneGeometry(13, 3.0),
+        new THREE.MeshBasicMaterial({ map: createNeonSignTexture('GARA ĐỘ XE • XÓA SAO', '#042f2e', '#34d399'), side: THREE.DoubleSide })
+      );
+      sign.position.set(gp.x, 8.4, gp.z);
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(4.2, 5.2, 24),
+        new THREE.MeshBasicMaterial({ color: 0x10b981, side: THREE.DoubleSide })
+      );
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.set(gp.x, 0.1, gp.z);
+      this.map.horizonGroup.add(l, r, top, sign, ring);
+      this.garageRings.push(ring);
+    }
+  }
+
+  triggerSongHanBridge(forceState = null) {
+    this.songHanOpen = forceState !== null ? forceState : !this.songHanOpen;
+    this.songHanTimer = this.songHanOpen ? 16.0 : 28.0;
+    return this.songHanOpen;
+  }
+
+  triggerDragonFire() {
+    this.dragonFireActiveTime = 3.0;
+    this.dragonFireTimer = 17.0;
+    if (this.onDragonFireCallback) this.onDragonFireCallback();
+  }
+
+  triggerSpillway(forceState = null) {
+    this.spillwayOpen = forceState !== null ? forceState : !this.spillwayOpen;
+    this.spillwayTimer = this.spillwayOpen ? 16.0 : 25.0;
+    if (this.onSpillwayChanged) this.onSpillwayChanged(this.spillwayOpen);
+    return this.spillwayOpen;
+  }
+
+  isSongHanOpen() {
+    return this.songHanOpen || this.songHanAngle > 0.15;
+  }
+
+  isSpillwayOpen() {
+    return this.spillwayOpen;
+  }
+
+  getDamDistance(pos) {
+    return Math.hypot(pos.x - 358, pos.z + 18);
+  }
+
+  update(dt, elapsed, playerPos) {
+    if (this.dragonLedMat) {
+      const hue = 0.09 + 0.05 * Math.sin(elapsed * 0.65);
+      this.dragonLedMat.emissive.setHSL(((hue % 1) + 1) % 1, 0.95, 0.54);
+      this.dragonLedMat.emissiveIntensity = this.map.atmosphere === 'night' ? 1.8 : 0.45;
+    }
+
+    // Dragon Fire Show
+    this.dragonFireTimer -= dt;
+    if (this.dragonFireTimer <= 0) this.triggerDragonFire();
+
+    if (this.dragonFireActiveTime > 0) {
+      this.dragonFireActiveTime -= dt;
+      this.dragonFireLight.intensity = 65 + Math.sin(elapsed * 42) * 26;
+      for (const p of this.dragonFireParticles) {
+        if (p.life <= 0) {
+          p.life = 0.6 + Math.random() * 0.4;
+          p.maxLife = p.life;
+          p.mesh.visible = true;
+          p.mesh.position.set(364, BRIDGE_DECK_Y + 11.5, -17.6 + (Math.random() - 0.5) * 1.6);
+          p.vel.set(24 + Math.random() * 14, 1.5 + Math.random() * 4, (Math.random() - 0.5) * 5);
+          break;
+        }
+      }
+    } else {
+      this.dragonFireLight.intensity = Math.max(0, this.dragonFireLight.intensity - dt * 120);
+    }
+
+    for (const p of this.dragonFireParticles) {
+      if (p.life > 0) {
+        p.life -= dt;
+        p.mesh.position.addScaledVector(p.vel, dt);
+        const norm = Math.max(0, p.life / p.maxLife);
+        p.mesh.scale.setScalar(0.8 + (1 - norm) * 2.8);
+        p.mesh.material.opacity = norm * 0.85;
+        if (p.life <= 0) p.mesh.visible = false;
+      }
+    }
+
+    // Dragon Water Spray Show (KeyG)
+    this.spillwayTimer -= dt;
+    if (this.spillwayTimer <= 0) this.triggerSpillway();
+
+    if (this.spillwayOpen) {
+      for (const sp of this.spillwayParticles) {
+        if (sp.life <= 0) {
+          sp.life = 1.1 + Math.random() * 0.4;
+          sp.maxLife = sp.life;
+          sp.mesh.visible = true;
+          sp.mesh.position.set(364, BRIDGE_DECK_Y + 11.5, -17.6);
+          sp.vel.set(-18 - Math.random() * 14, 6 + Math.random() * 5, (Math.random() - 0.5) * 12);
+          break;
+        }
+      }
+      this.spillwayMistMesh.visible = true;
+      this.spillwayMistMesh.material.opacity = Math.min(0.26, this.spillwayMistMesh.material.opacity + dt * 0.15);
+    } else if (this.spillwayMistMesh.visible) {
+      this.spillwayMistMesh.material.opacity = Math.max(0, this.spillwayMistMesh.material.opacity - dt * 0.15);
+      if (this.spillwayMistMesh.material.opacity <= 0.01) this.spillwayMistMesh.visible = false;
+    }
+
+    for (const sp of this.spillwayParticles) {
+      if (sp.life > 0) {
+        sp.life -= dt;
+        sp.vel.y -= dt * 14;
+        sp.mesh.position.addScaledVector(sp.vel, dt);
+        const norm = Math.max(0, sp.life / sp.maxLife);
+        sp.mesh.scale.setScalar(1.0 + (1 - norm) * 3.0);
+        sp.mesh.material.opacity = norm * 0.7;
+        if (sp.life <= 0) sp.mesh.visible = false;
+      }
+    }
+
+    // Song Han Swing Bridge
+    this.songHanTimer -= dt;
+    if (this.songHanTimer <= 0) this.triggerSongHanBridge();
+
+    const targetAngle = this.songHanOpen ? 1.22 : 0;
+    this.songHanAngle += (targetAngle - this.songHanAngle) * Math.min(1, dt * 1.9);
+
+    if (this.swingSpanGroup && this.swingSpanBody) {
+      const totalYaw = this.songHanBaseYaw + this.songHanAngle;
+      this.swingSpanGroup.rotation.y = totalYaw;
+      const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, totalYaw, 0));
+      this.swingSpanBody.quaternion.set(q.x, q.y, q.z, q.w);
+    }
+
+    for (const ring of this.garageRings) {
+      ring.rotation.z = elapsed * 1.4;
+    }
+    if (!this.heistCompleted && this.prototypeCarGroup) {
+      this.prototypeCarGroup.rotation.y = elapsed * 0.9;
+      this.prototypeRing.rotation.z = -elapsed * 1.8;
+      if (playerPos && Math.hypot(playerPos.x - PROTOTYPE_HEIST_POS.x, playerPos.z - PROTOTYPE_HEIST_POS.z) < 7.5) {
+        this.heistCompleted = true;
+        this.prototypeCarGroup.visible = false;
+        if (this.onPrototypeHeist) this.onPrototypeHeist();
+      }
+    }
+
+    for (const prop of this.dynamicProps) {
+      prop.mesh.position.copy(prop.body.position);
+      prop.mesh.quaternion.copy(prop.body.quaternion);
+    }
+  }
+}

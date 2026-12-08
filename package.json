@@ -1,0 +1,19 @@
+{
+  "name": "danang-quangnam-mega-drive-3d",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Danang - Quangnam Mega Drive 3D: Open-World Driving & Pursuit Sandbox across 7 merged regions (Vite + Three.js + cannon-es)",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "vite build",
+    "preview": "vite preview --host"
+  },
+  "dependencies": {
+    "cannon-es": "^0.20.0",
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "vite": "^6.0.0"
+  }
+}
