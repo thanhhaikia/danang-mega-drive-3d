@@ -1,4 +1,5 @@
 import { QA_SPOTS } from './qaOverlay.js';
+import { REGIONS } from '../world/mergedMapBuilder.js';
 
 const DT = 1 / 60;
 const IDLE = { throttle: 0, steer: 0, handbrake: false, nitro: false };
@@ -454,6 +455,18 @@ export async function runPhysicsSmoke(game, { onLog = () => {}, only = null } = 
     }
     playerCar.cameraMode = 0;
     record('camera stays in front of the wall behind the car', inWall === 0 && behind === 0, `frames=${frames} inWall=${inWall} behindFacade=${behind}`);
+  }
+
+  // 5d. Mỹ Khê: the GPS spawn looks out to sea and every beach umbrella stands in sand
+  if (want('beach')) {
+    const r = REGIONS.find((g) => g.id === 'mykhe').spawn;
+    let seaAhead = 0;
+    for (let d = 20; d <= 400 && !seaAhead; d += 5) {
+      if (map.getSurfaceType(r.x + Math.cos(r.yaw) * d, r.z - Math.sin(r.yaw) * d) === 'Water') seaAhead = d;
+    }
+    const spots = map.beachUmbrellaSpots;
+    const offSand = spots.filter((u) => map.getSurfaceType(u.x, u.z) !== 'CoastalSand').length;
+    record('Mỹ Khê: spawn faces the sea, umbrellas in sand', seaAhead > 0 && spots.length > 100 && offSand === 0, `seaAhead=${seaAhead} m umbrellas=${spots.length} offSand=${offSand}`);
   }
 
   // 6+7. An AI vehicle whose route runs into a house: brakes instead of driving through,

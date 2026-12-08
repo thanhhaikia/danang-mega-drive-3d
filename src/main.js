@@ -397,7 +397,7 @@ requestAnimationFrame(animate);
 // Test hooks, in dev and in the static build:
 //   ?spawn=x,z,yawDeg  ?cam=0..2  ?clean (no HUD)  ?qa (F3 overlay open)  ?low (low graphics)
 window.__game = {
-  renderer, scene, camera, world, playerCar, trafficSystem, mapBuilder, streetscape, hud, hdriEnv, postFx, qa,
+  renderer, scene, camera, world, playerCar, trafficSystem, mapBuilder, streetscape, landmarks, hud, hdriEnv, postFx, qa,
   simulate,
   teleportPlayer,
   /** Runs one full frame (simulation + render) `dt` seconds after the previous one; for headless profiling. */

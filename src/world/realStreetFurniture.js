@@ -148,6 +148,21 @@ function buildLampGlowGeometry(double) {
   return mergeGeometries(parts);
 }
 
+/** Light thrown on the road by a lamp head: a disc fading from warm white to nothing at its rim. */
+function buildLampPoolGeometry(double) {
+  const parts = [];
+  for (const dir of double ? [1, -1] : [1]) {
+    const disc = new THREE.CircleGeometry(7.5, 14);
+    disc.rotateX(-Math.PI / 2);
+    disc.translate(0, -0.03, dir * 3.2);
+    const col = new Float32Array(disc.attributes.position.count * 3);
+    col.set([0.62, 0.52, 0.32]); // centre vertex; the rim stays black, which adds nothing
+    disc.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    parts.push(disc);
+  }
+  return mergeGeometries(parts);
+}
+
 /** Vietnamese spun-concrete utility pole with a steel cross-arm and insulators. */
 function buildPoleGeometry() {
   const parts = [];
@@ -326,6 +341,18 @@ export class RealStreetFurniture {
     this.steelMat = new THREE.MeshStandardMaterial({ color: 0x9aa3ab, metalness: 0.7, roughness: 0.45 });
     this.concreteMat = new THREE.MeshStandardMaterial({ color: 0xa9a7a0, roughness: 0.95 });
     this.glowMat = new THREE.MeshBasicMaterial({ color: 0xfff4d6 });
+    // Night only: a warm pool on the road under each lamp. No real lights, one instanced draw per cell
+    this.poolMat = new THREE.MeshBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      fog: false,
+      visible: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
 
     this._plantTrees(net.treeSpots);
     this._plantHedges(net.shrubSpots);
@@ -471,6 +498,17 @@ export class RealStreetFurniture {
           d.scale.setScalar(1);
         },
         520
+      );
+      this._instance(
+        spots.filter((s) => s.double === double),
+        [[buildLampPoolGeometry(double), this.poolMat, false]],
+        (s, d) => {
+          d.position.set(s.x, 0.14, s.z);
+          d.rotation.set(0, s.yaw, 0);
+          d.scale.setScalar(1);
+        },
+        330,
+        false
       );
     }
   }

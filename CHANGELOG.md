@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.6.0 – PR #5 (phụ lục)
+
+### P0
+- Xe CSGT: bị húc chỉ trượt và xoay quanh trục đứng, không lật/chúi, không nhấc quá 20 cm; xuất hiện cách người chơi tối thiểu 75 m, ô đặt xe phải trống (không nhà/cây/cột, không xe khác trong 14 m).
+- Phím R: 3 giây bảo vệ. Xe CSGT trong bán kính 25 m đứng yên, xe ở xa giảm tốc dần khi tới gần; va chạm trong lúc này không cộng truy nã.
+- Truy nã tự giảm: sau 12 giây không vi phạm thì mỗi 10 giây bớt 1 sao. Bị xe CSGT/xe AI húc khi mình không lao vào họ không bị tính là vi phạm.
+- Camera đuổi dừng trước tường nhà/cây thay vì chui vào trong.
+
+### P1
+- Menu chọn xe bỏ các mục dùng thân xe tạm của mẫu khác; khi đang tải model thì không hiện khối thân tạm và biển số trôi.
+- Đổi xe liên tiếp: model cũ bị gỡ ngay, lượt tải cũ bị hủy theo token.
+- G63, CX-5: biển số bám mặt cản (dò 5 tia, lấy trung vị); CX-5 kính nóc/kính lái màu khói; Peugeot 2008 bỏ biển "I LOVE" gốc.
+- Phím P: xe người chơi clone vật liệu sơn trước lần đổi màu đầu tiên.
+- Ban đêm: vệt sáng mặt đường dưới mỗi cột đèn (một instanced mesh mỗi ô, không thêm nguồn sáng thật); thân rồng phát sáng vàng.
+- Phím F/G: lửa và nước phun ra từ đầu mõm rồng, bay vượt vòm cầu nên thấy được từ điểm xuất phát phía tây.
+- GPS Mỹ Khê: xe quay mũi ra biển; 370 dù che cắm trên dải cát.
+- Test headless thêm 6 mục (CSGT spawn, CSGT phẳng, bảo vệ R, truy nã giảm, camera, Mỹ Khê).
+
 ## v0.6.0 – PR #5 (bổ sung nghiệm thu)
 
 ### Vật lý

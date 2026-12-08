@@ -181,15 +181,19 @@ export class LandmarksAndDams {
     g.add(head);
 
     this.dragonFireLight = new THREE.PointLight(0xff5500, 0, 110, 1.4);
-    this.dragonFireLight.position.set(368, yDeck + 12, -18);
+    // Tip of the snout: fire and water both leave from here
+    this.dragonMouth = new THREE.Vector3(367.6, yDeck + 11.5, -17.6);
+    this.dragonFireLight.position.set(372, yDeck + 14, -18);
     g.add(this.dragonFireLight);
 
     const fireGeo = new THREE.SphereGeometry(1.3, 7, 7);
     for (let i = 0; i < 26; i++) {
       const mat = new THREE.MeshBasicMaterial({
-        color: i % 2 === 0 ? 0xff6600 : 0xffe033,
+        color: i % 2 === 0 ? 0xff4d00 : 0xffb800,
         transparent: true,
         opacity: 0,
+        depthWrite: false,
+        fog: false,
       });
       const m = new THREE.Mesh(fireGeo, mat);
       m.visible = false;
@@ -202,7 +206,7 @@ export class LandmarksAndDams {
     for (let i = 0; i < 32; i++) {
       const m = new THREE.Mesh(
         dropGeo,
-        new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0 })
+        new THREE.MeshBasicMaterial({ color: 0xbfe3fb, transparent: true, opacity: 0, depthWrite: false, fog: false })
       );
       m.visible = false;
       this.scene.add(m);
@@ -213,7 +217,7 @@ export class LandmarksAndDams {
       new THREE.BoxGeometry(110, 8, 34),
       new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0, depthWrite: false })
     );
-    this.spillwayMistMesh.position.set(345, yDeck + 3.8, -17);
+    this.spillwayMistMesh.position.set(400, yDeck + 3.8, -19);
     this.spillwayMistMesh.visible = false;
     g.add(this.spillwayMistMesh);
 
@@ -569,8 +573,10 @@ export class LandmarksAndDams {
   update(dt, elapsed, playerPos) {
     if (this.dragonLedMat) {
       const hue = 0.09 + 0.05 * Math.sin(elapsed * 0.65);
-      this.dragonLedMat.emissive.setHSL(((hue % 1) + 1) % 1, 0.95, 0.54);
-      this.dragonLedMat.emissiveIntensity = this.map.atmosphere === 'night' ? 1.8 : 0.45;
+      const night = this.map.atmosphere === 'night';
+      // Gold by day and by night: after dark the whole body glows instead of cycling colours
+      this.dragonLedMat.emissive.setHSL(night ? 0.115 + 0.012 * Math.sin(elapsed * 0.65) : ((hue % 1) + 1) % 1, 0.95, 0.54);
+      this.dragonLedMat.emissiveIntensity = night ? 2.6 + 0.3 * Math.sin(elapsed * 1.3) : 0.45;
       if (this.bridgeLampMat) this.bridgeLampMat.emissiveIntensity = this.map.atmosphere === 'night' ? 2.4 : 0.15;
     }
 
@@ -581,14 +587,17 @@ export class LandmarksAndDams {
     if (this.dragonFireActiveTime > 0) {
       this.dragonFireActiveTime -= dt;
       this.dragonFireLight.intensity = 65 + Math.sin(elapsed * 42) * 26;
+      let lit = 0;
       for (const p of this.dragonFireParticles) {
         if (p.life <= 0) {
-          p.life = 0.6 + Math.random() * 0.4;
-          p.maxLife = p.life;
           p.mesh.visible = true;
-          p.mesh.position.set(364, BRIDGE_DECK_Y + 11.5, -17.6 + (Math.random() - 0.5) * 1.6);
-          p.vel.set(24 + Math.random() * 14, 1.5 + Math.random() * 4, (Math.random() - 0.5) * 5);
-          break;
+          p.life = 1.5 + Math.random() * 0.5;
+          p.maxLife = p.life;
+          p.mesh.position.copy(this.dragonMouth);
+          p.mesh.position.z += (Math.random() - 0.5) * 1.6;
+          // Out of the mouth and up: the plume clears the arches, so it shows from the west ramp
+          p.vel.set(18 + Math.random() * 10, 17 + Math.random() * 9, (Math.random() - 0.5) * 5);
+          if (++lit >= 2) break;
         }
       }
     } else {
@@ -600,8 +609,8 @@ export class LandmarksAndDams {
         p.life -= dt;
         p.mesh.position.addScaledVector(p.vel, dt);
         const norm = Math.max(0, p.life / p.maxLife);
-        p.mesh.scale.setScalar(0.8 + (1 - norm) * 2.8);
-        p.mesh.material.opacity = norm * 0.85;
+        p.mesh.scale.setScalar(1 + (1 - norm) * 8.5);
+        p.mesh.material.opacity = Math.min(1, norm * 1.6) * 0.9;
         if (p.life <= 0) p.mesh.visible = false;
       }
     }
@@ -611,14 +620,16 @@ export class LandmarksAndDams {
     if (this.spillwayTimer <= 0) this.triggerSpillway();
 
     if (this.spillwayOpen) {
+      let wet = 0;
       for (const sp of this.spillwayParticles) {
         if (sp.life <= 0) {
-          sp.life = 1.1 + Math.random() * 0.4;
-          sp.maxLife = sp.life;
           sp.mesh.visible = true;
-          sp.mesh.position.set(364, BRIDGE_DECK_Y + 11.5, -17.6);
-          sp.vel.set(-18 - Math.random() * 14, 6 + Math.random() * 5, (Math.random() - 0.5) * 12);
-          break;
+          sp.life = 1.6 + Math.random() * 0.5;
+          sp.maxLife = sp.life;
+          sp.mesh.position.copy(this.dragonMouth);
+          // A jet out of the mouth that arcs up over the arches and falls ahead of the head
+          sp.vel.set(16 + Math.random() * 10, 13 + Math.random() * 6, (Math.random() - 0.5) * 7);
+          if (++wet >= 2) break;
         }
       }
       this.spillwayMistMesh.visible = true;
@@ -634,7 +645,7 @@ export class LandmarksAndDams {
         sp.vel.y -= dt * 14;
         sp.mesh.position.addScaledVector(sp.vel, dt);
         const norm = Math.max(0, sp.life / sp.maxLife);
-        sp.mesh.scale.setScalar(1.0 + (1 - norm) * 3.0);
+        sp.mesh.scale.setScalar(1.0 + (1 - norm) * 4.5);
         sp.mesh.material.opacity = norm * 0.7;
         if (sp.life <= 0) sp.mesh.visible = false;
       }

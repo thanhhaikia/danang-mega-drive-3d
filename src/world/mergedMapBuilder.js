@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { assetUrl } from '../assetBase.js';
 import { RealRoadNetwork, SYNTHETIC_ROADS } from './realRoadNetwork.js';
 import { RealRowHouses } from './realRowHouses.js';
@@ -49,7 +50,7 @@ export const REGIONS = [
     shortName: '3. Biển Mỹ Khê',
     color: '#22d3ee',
     center: { x: 1960, z: -320 },
-    spawn: { x: 1895, y: 1.1, z: -420, yaw: -1.36 },
+    spawn: { x: 1895, y: 1.1, z: -420, yaw: 0.235 }, // nose square to the shoreline, sea ahead
     desc: 'Cung đường biển Võ Nguyên Giáp chạy dọc dãy cao ốc Wyndham Soleil, Mường Thanh, Nobu.',
   },
   {
@@ -707,6 +708,34 @@ export class MergedMapBuilder {
       crowns.setMatrixAt(i, dummy.matrix);
     }
     this.horizonGroup.add(trunks, crowns);
+
+    // Beach umbrellas planted in the sand between the promenade and the waterline
+    const shade = new THREE.ConeGeometry(1.7, 0.75, 10, 1, true);
+    shade.translate(0, 2.2, 0);
+    const mast = new THREE.CylinderGeometry(0.035, 0.035, 2.6, 5);
+    mast.translate(0, 1.2, 0);
+    const umbrellaGeo = mergeGeometries([shade, mast]);
+    this.beachUmbrellaSpots = [];
+    for (let z = -1500; z <= 900; z += 13) {
+      for (const row of [0, 1]) {
+        const jitter = Math.sin(z * 12.9898 + row * 78.233) * 43758.5453;
+        const r = jitter - Math.floor(jitter);
+        this.beachUmbrellaSpots.push({ x: getMyKheSandStartX(z) + 26 + row * 17 + r * 5, z: z + row * 6.5 + r * 3, r });
+      }
+    }
+    const umbrellaMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85, side: THREE.DoubleSide });
+    const umbrellas = new THREE.InstancedMesh(umbrellaGeo, umbrellaMat, this.beachUmbrellaSpots.length);
+    const shadeColors = [0xef4444, 0x2563eb, 0xfacc15, 0xf8fafc, 0x10b981, 0xf97316];
+    const tint = new THREE.Color();
+    this.beachUmbrellaSpots.forEach((u, i) => {
+      dummy.position.set(u.x, this.getElevationAt(u.x, u.z) - 0.35, u.z);
+      dummy.rotation.set((u.r - 0.5) * 0.12, u.r * 6.28, (u.r - 0.5) * 0.1);
+      dummy.updateMatrix();
+      umbrellas.setMatrixAt(i, dummy.matrix);
+      umbrellas.setColorAt(i, tint.setHex(shadeColors[Math.floor(u.r * 97) % shadeColors.length]));
+    });
+    umbrellas.computeBoundingSphere();
+    this.horizonGroup.add(umbrellas);
   }
 
   async _loadSatelliteMosaic() {

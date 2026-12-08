@@ -1321,6 +1321,7 @@ export class VietnamStreetscape {
   }
 
   update(dt, elapsed, atmosphere, playerPos = null) {
+    if (this.furniture) this.furniture.poolMat.visible = atmosphere === 'night';
     if (this.skyDome) {
       this.skyDome.visible = atmosphere === 'day' && !this.hasHdriSky;
       if (playerPos) {
