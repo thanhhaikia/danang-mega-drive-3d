@@ -88,8 +88,11 @@ export class QaOverlay {
   copyLocation() {
     const text = this.locationString();
     console.log(`[QA] ${text}`);
-    navigator.clipboard?.writeText(text).catch(() => {});
-    this.onMessage?.('ĐÃ CHÉP TỌA ĐỘ: ' + text);
+    const written = navigator.clipboard?.writeText(text) ?? Promise.reject(new Error('no clipboard'));
+    written.then(
+      () => this.onMessage?.('ĐÃ CHÉP TỌA ĐỘ: ' + text),
+      () => this.onMessage?.('KHÔNG CHÉP ĐƯỢC, XEM CONSOLE: ' + text)
+    );
     return text;
   }
 
