@@ -452,10 +452,11 @@ export function optimizeCarHolder(built, cacheKey, lodBudget = null) {
     }
     const m = o.material;
     const paintIdx = paintMaterials.indexOf(m);
+    // Glass and trim materials are rebuilt per instance: their merge key names the source material
     // Cabin parts (seats, dashboard, steering wheel) go in their own meshes so they can be
     // switched off once the car is too far away for them to show through the glass
     const cabin = paintIdx < 0 && !m.transparent && isInsideCabin(o, shell, box);
-    const key = (paintIdx >= 0 ? `paint:${m.name}` : m.uuid) + (cabin ? '|cabin' : '');
+    const key = (paintIdx >= 0 ? `paint:${m.name}` : (m.userData.mergeKey ?? m.uuid)) + (cabin ? '|cabin' : '');
     if (!buckets.has(key)) buckets.set(key, { material: m, meshes: [], cabin });
     buckets.get(key).meshes.push(o);
   });
@@ -700,6 +701,7 @@ export function buildNormalizedCarInstance(gltf, spec) {
             depthWrite: false,
           });
           tint.name = m.name;
+          tint.userData.mergeKey = `${m.uuid}|tint`;
           restyled.set(m, tint);
         }
         return restyled.get(m);
@@ -714,6 +716,7 @@ export function buildNormalizedCarInstance(gltf, spec) {
           const lum = dark.color.r * 0.3 + dark.color.g * 0.59 + dark.color.b * 0.11;
           if (lum > 0.035) dark.color.multiplyScalar(0.035 / lum);
           if (dark.emissive) dark.emissive.setScalar(0);
+          dark.userData.mergeKey = `${m.uuid}|${shared === restyled ? 'dark' : 'trim'}`;
           shared.set(m, dark);
         }
         return shared.get(m);
