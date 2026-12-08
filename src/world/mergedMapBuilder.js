@@ -728,7 +728,7 @@ export class MergedMapBuilder {
                 resolve();
               };
               img.onerror = () => resolve();
-              img.src = t.url;
+              img.src = assetUrl(t.url);
             })
         )
       );
