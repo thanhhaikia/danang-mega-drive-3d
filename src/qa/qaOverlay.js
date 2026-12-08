@@ -106,8 +106,7 @@ export class QaOverlay {
 
   collectStats() {
     const col = this.mapBuilder.streetColliders;
-    let activeColliders = 0;
-    if (col) for (const cell of col.active.values()) activeColliders += cell.bodies.length;
+    const { bodies: activeColliders, shapes: activeShapes } = col ? col.activeCounts() : { bodies: 0, shapes: 0 };
     const p = this.playerCar.chassisBody.position;
     return {
       version: APP_VERSION,
@@ -118,6 +117,7 @@ export class QaOverlay {
       calls: this.stats.calls,
       triangles: this.stats.triangles,
       activeColliders,
+      activeShapes,
       worldBodies: this.world.bodies.length,
       signsNear: this.streetscape.signField?.nearCount ?? 0,
       signsDown: this.streetscape.signField?.downCount ?? 0,
@@ -146,7 +146,7 @@ export class QaOverlay {
       `Danang Mega Drive 3D v${s.version}+${s.sha}`,
       `FPS ${s.fps.toFixed(1)}   khung ${s.frameMs.toFixed(1)} ms   vật lý ${s.stepMs.toFixed(2)} ms/bước`,
       `draw calls ${s.calls}   tam giác ${(s.triangles / 1000).toFixed(0)}k`,
-      `collider gần xe ${s.activeColliders}   tổng body ${s.worldBodies}`,
+      `collider gần xe ${s.activeColliders} (${s.activeShapes} khối)   tổng body ${s.worldBodies}`,
       `biển báo ≤45 m ${s.signsNear}   đã đổ ${s.signsDown}   xe AI ${s.traffic}`,
       `tốc độ ${s.speedKmh.toFixed(1)} km/h   hướng ${s.yawDeg.toFixed(1)}°`,
       `x ${s.x.toFixed(2)}   y ${s.y.toFixed(2)}   z ${s.z.toFixed(2)}`,

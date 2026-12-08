@@ -7,6 +7,7 @@ import { MergedMapBuilder, REGIONS } from './world/mergedMapBuilder.js';
 import { LandmarksAndDams } from './world/landmarksAndDams.js';
 import { VietnamStreetscape } from './world/vietnamStreetscape.js';
 import { MultiSurfaceCar } from './vehicle/multiSurfaceCar.js';
+import { GridBroadphase } from './physics/gridBroadphase.js';
 import { TrafficAndPoliceSystem } from './ai/trafficAndPolice.js';
 import { WebAudioSynth } from './audio/webAudioSynth.js';
 import { GpsMapAndTouchHUD } from './ui/gpsMapAndTouchHUD.js';
@@ -36,7 +37,7 @@ const postFx = new PostFx(renderer, scene, camera);
 const world = new CANNON.World({
   gravity: new CANNON.Vec3(0, -18, 0),
 });
-world.broadphase = new CANNON.SAPBroadphase(world);
+world.broadphase = new GridBroadphase(world);
 world.defaultContactMaterial.friction = 0.25;
 world.defaultContactMaterial.restitution = 0.15;
 
@@ -277,7 +278,7 @@ function simulate(rawDt, input) {
   streetscape.update(rawDt, elapsed, mapBuilder.atmosphere, pPos);
   trafficSystem.update(dt, elapsed, playerCar, isSongHanOpen);
   const stepStart = performance.now();
-  world.step(1 / 60, dt, 4);
+  world.step(1 / 60, Math.min(dt, 0.05), 2);
   streetscape.signField?.update(dt, playerCar.chassisBody);
   lastStepMs = performance.now() - stepStart;
 
@@ -367,6 +368,10 @@ function animate(now) {
     lastTime = now;
     return;
   }
+  renderFrame(now);
+}
+
+function renderFrame(now) {
   const rawDt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
   lastTime = now;
   qa.frameStart();
@@ -386,6 +391,8 @@ window.__game = {
   renderer, scene, camera, world, playerCar, trafficSystem, mapBuilder, streetscape, hud, hdriEnv, postFx, qa,
   simulate,
   teleportPlayer,
+  /** Runs one full frame (simulation + render) `dt` seconds after the previous one; for headless profiling. */
+  frame: (dt = 1 / 30) => renderFrame(lastTime + dt * 1000),
   paused: false,
   /** Headless physics smoke test (see scripts/physics-smoke.mjs). Rendering is paused while it runs. */
   async runPhysicsSmoke(options) {
