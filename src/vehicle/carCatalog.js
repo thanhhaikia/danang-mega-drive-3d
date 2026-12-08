@@ -436,6 +436,51 @@ function flatColoured(geo, colour) {
  * Geometry is cached per `cacheKey` so every clone shares GPU buffers; drops draw calls ~50x.
  * With `lodBudget` (AI cars) it also builds the lighter near and far versions.
  */
+// Plain untextured trim (dozens of materials per car) is drawn with three shared vertex-coloured
+// materials instead of one draw call per source material
+const FLAT_MATERIALS = {
+  metal: new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.9, roughness: 0.3 }),
+  gloss: new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.2, roughness: 0.25 }),
+  matte: new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.1, roughness: 0.65 }),
+};
+
+function flatClass(m) {
+  if (!m.isMeshStandardMaterial || m.transparent || m.alphaTest > 0) return null;
+  if (LOOK_MAPS.some((k) => m[k])) return null;
+  if (m.emissive && m.emissive.getHex() !== 0 && m.emissiveIntensity > 0) return null;
+  if ((m.transmission ?? 0) > 0) return null;
+  return `${m.metalness > 0.6 ? 'metal' : m.roughness < 0.35 ? 'gloss' : 'matte'}${m.side === THREE.DoubleSide ? '2' : ''}`;
+}
+
+function flatMaterial(cls) {
+  if (!FLAT_MATERIALS[cls]) {
+    FLAT_MATERIALS[cls] = FLAT_MATERIALS[cls.slice(0, -1)].clone();
+    FLAT_MATERIALS[cls].side = THREE.DoubleSide;
+  }
+  return FLAT_MATERIALS[cls];
+}
+
+const LOOK_MAPS = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'alphaMap', 'aoMap'];
+
+/** Materials that render the same share one key, so a car with 80 near-identical trim materials is a handful of draw calls. */
+function materialLookKey(m) {
+  return [
+    m.type,
+    m.color?.getHexString(),
+    m.emissive?.getHexString(),
+    m.emissiveIntensity,
+    Math.round((m.roughness ?? 0) * 20),
+    Math.round((m.metalness ?? 0) * 20),
+    m.transparent ? m.opacity.toFixed(2) : 1,
+    m.alphaTest,
+    m.side,
+    m.vertexColors ? 'vc' : '',
+    m.transmission ?? 0,
+    m.clearcoat ?? 0,
+    ...LOOK_MAPS.map((k) => m[k]?.source?.uuid ?? ''),
+  ].join('|');
+}
+
 export function optimizeCarHolder(built, cacheKey, lodBudget = null) {
   const { holder, paintMaterials } = built;
   holder.updateMatrixWorld(true);
@@ -456,8 +501,11 @@ export function optimizeCarHolder(built, cacheKey, lodBudget = null) {
     // Cabin parts (seats, dashboard, steering wheel) go in their own meshes so they can be
     // switched off once the car is too far away for them to show through the glass
     const cabin = paintIdx < 0 && !m.transparent && isInsideCabin(o, shell, box);
-    const key = (paintIdx >= 0 ? `paint:${m.name}` : (m.userData.mergeKey ?? m.uuid)) + (cabin ? '|cabin' : '');
-    if (!buckets.has(key)) buckets.set(key, { material: m, meshes: [], cabin });
+    const flat = paintIdx < 0 ? flatClass(m) : null;
+    const key =
+      (paintIdx >= 0 ? `paint:${m.name}` : flat ? `flat:${flat}` : (m.userData.mergeKey ?? materialLookKey(m))) +
+      (cabin ? '|cabin' : '');
+    if (!buckets.has(key)) buckets.set(key, { material: flat ? flatMaterial(flat) : m, meshes: [], cabin, flat: !!flat });
     buckets.get(key).meshes.push(o);
   });
 
@@ -468,7 +516,17 @@ export function optimizeCarHolder(built, cacheKey, lodBudget = null) {
     for (const [key, b] of buckets) {
       const geos = b.meshes.map((o) => {
         rel.multiplyMatrices(inv, o.matrixWorld);
-        return prepareForMerge(o.geometry, rel, !!b.material.vertexColors);
+        const g = prepareForMerge(o.geometry, rel, !!b.material.vertexColors);
+        if (b.flat) {
+          const c = o.material.color;
+          const col = g.attributes.color;
+          const tinted = o.material.vertexColors && o.geometry.attributes.color?.itemSize === 3;
+          for (let i = 0; i < col.count; i++) {
+            if (tinted) col.setXYZ(i, col.getX(i) * c.r, col.getY(i) * c.g, col.getZ(i) * c.b);
+            else col.setXYZ(i, c.r, c.g, c.b);
+          }
+        }
+        return g;
       });
       const merged = mergeGeometries(geos, false);
       geos.forEach((g) => g.dispose());
@@ -496,7 +554,13 @@ export function optimizeCarHolder(built, cacheKey, lodBudget = null) {
       const material = buckets.get(key)?.material;
       if (!material || key.endsWith('|cabin')) continue;
       const light = simplifyGeometry(geo, triangleCount(geo) * keepFar, lodBudget.farError, true);
-      farParts.push(flatColoured(light, averageColour(material)));
+      if (buckets.get(key).flat && light.attributes.color) {
+        // Already vertex-coloured: keep each part's own colour
+        const g = new THREE.BufferGeometry();
+        for (const name of ['position', 'normal', 'color']) g.setAttribute(name, light.attributes[name]);
+        g.setIndex(light.index);
+        farParts.push(g);
+      } else farParts.push(flatColoured(light, averageColour(material)));
     }
     const far = farParts.length ? mergeGeometries(farParts, false) : null;
     farParts.forEach((g) => g.dispose());

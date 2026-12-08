@@ -9,6 +9,10 @@
 - Sau khi chạm xe AI, vận tốc đứng của xe người chơi bị chặn ở 0,6 m/s.
 - Test headless thêm 2 mục: "biển đổ khi chạm chậm" và "teleport/đổi xe reset xe".
 
+### Hiệu năng
+- Các chi tiết xe không có texture (hàng chục vật liệu mỗi xe) vẽ bằng 3 vật liệu dùng chung có màu theo đỉnh: BMW M4 của người chơi từ 86 xuống 40 mesh.
+- Bảng F3 trước đây hiển thị thời gian khung hình đã bị chặn ở 50 ms nên không bao giờ xuống dưới 20 FPS; nay hiển thị thời gian khung hình thật.
+
 ### Xe và camera
 - Kia K200: bỏ mảng hồng trên cabin/đuôi và decal chữ ngược trên cửa; biển trước nâng lên che biển gốc; camera nắp capo đặt trước cabin.
 - Camera đuôi xe rút lại gần khi nhà/tường chắn giữa camera và xe.
