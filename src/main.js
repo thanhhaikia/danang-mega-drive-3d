@@ -378,13 +378,15 @@ function animate(now) {
 }
 
 function renderFrame(now) {
-  const rawDt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+  // The simulation step is clamped; the QA overlay reports the real frame time
+  const frameDt = Math.max(0.001, (now - lastTime) / 1000);
+  const rawDt = Math.min(0.05, frameDt);
   lastTime = now;
   qa.frameStart();
   simulate(rawDt, hud.getInput());
   playerCar.updateCamera(camera, rawDt);
   hud.update(rawDt, lastHudState);
-  qa.update(rawDt, lastStepMs);
+  qa.update(frameDt, lastStepMs);
   postFx.render(rawDt);
 }
 
