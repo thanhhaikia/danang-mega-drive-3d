@@ -6,8 +6,10 @@ import { readFileSync, writeFileSync, appendFileSync } from 'node:fs';
 import { VN_LINEUP } from '../src/vehicle/vietnamLineup.js';
 
 const [id, input, credit] = process.argv.slice(2);
-if (!id || !input || !VN_LINEUP.some((s) => s.id === id)) {
-  console.error(`Usage: npm run add-model -- <id> <model.glb> ["credit"]\nIds: ${VN_LINEUP.map((s) => s.id).join(', ')}`);
+// Scooters and the procedural truck are built in code, so only car entries can take a GLB
+const carIds = VN_LINEUP.filter((s) => !s.isScooter && !s.procedural).map((s) => s.id);
+if (!id || !input || !carIds.includes(id)) {
+  console.error(`Usage: npm run add-model -- <id> <model.glb> ["credit"]\nIds: ${carIds.join(', ')}`);
   process.exit(1);
 }
 const out = `public/models/lineup/${id}.glb`;
