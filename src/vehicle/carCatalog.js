@@ -4,6 +4,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { simplifierReady, simplifyGeometry, triangleCount } from '../render/simplify.js';
 import { VN_LINEUP, BASE_CATALOG_CODES } from './vietnamLineup.js';
 
 export const CAR_BRANDS = [
@@ -315,7 +316,7 @@ export function loadCarGltf(url) {
           url,
           (gltf) => {
             stripEmbeddedLights(gltf.scene);
-            resolve(gltf);
+            simplifierReady.then(() => resolve(gltf));
           },
           undefined,
           reject
@@ -373,17 +374,76 @@ function prepareForMerge(geo, matrix, needsColor) {
   return g;
 }
 
+const lodGeometryCache = new Map();
+
+/** Triangle budgets of an AI car: per-material meshes up close, one flat-coloured mesh beyond. */
+export const AI_CAR_LOD = { nearTris: 70000, nearError: 0.006, farTris: 9000, farError: 0.04 };
+
+const farLodMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.42, metalness: 0.25 });
+const averageColourCache = new WeakMap();
+
+/** The colour a material shows from a distance: its tint times the mean of its texture. */
+function averageColour(material) {
+  const out = (material.color || new THREE.Color(0x808080)).clone();
+  if (material.transparent && material.opacity < 0.9) return out.multiplyScalar(0.25); // glass reads dark
+  const image = material.map?.image;
+  if (!image || !image.width) return out;
+  let mean = averageColourCache.get(image);
+  if (!mean) {
+    mean = new THREE.Color(1, 1, 1);
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 8;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(image, 0, 0, 8, 8);
+      const px = ctx.getImageData(0, 0, 8, 8).data;
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      for (let i = 0; i < px.length; i += 4) {
+        r += px[i];
+        g += px[i + 1];
+        b += px[i + 2];
+      }
+      mean.setRGB(r / 16320, g / 16320, b / 16320, THREE.SRGBColorSpace);
+    } catch {
+      // Texture cannot be read back (cross-origin or compressed): keep the tint alone
+    }
+    averageColourCache.set(image, mean);
+  }
+  return out.multiply(mean);
+}
+
+/** Position + normal copy of `geo` (index kept) painted one colour. */
+function flatColoured(geo, colour) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', geo.attributes.position);
+  g.setAttribute('normal', geo.attributes.normal);
+  const count = geo.attributes.position.count;
+  const arr = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    arr[i * 3] = colour.r;
+    arr[i * 3 + 1] = colour.g;
+    arr[i * 3 + 2] = colour.b;
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+  g.setIndex(geo.index);
+  return g;
+}
+
 /**
  * Collapses a normalized car (often 200-1200 Sketchfab sub-meshes) into one mesh per material.
- * Geometry is cached per `cacheKey` so every AI clone shares GPU buffers; drops draw calls ~50x.
- * Only for AI traffic/police (the player car keeps its node hierarchy for wheel lookups).
+ * Geometry is cached per `cacheKey` so every clone shares GPU buffers; drops draw calls ~50x.
+ * With `lodBudget` (AI cars) it also builds the lighter near and far versions.
  */
-export function optimizeCarHolder(built, cacheKey) {
+export function optimizeCarHolder(built, cacheKey, lodBudget = null) {
   const { holder, paintMaterials } = built;
   holder.updateMatrixWorld(true);
   const inv = holder.matrixWorld.clone().invert();
   const buckets = new Map();
   const keep = [];
+  const shell = new THREE.Box3().setFromObject(holder);
+  const box = new THREE.Box3();
   holder.traverse((o) => {
     if (!o.isMesh || o.isSkinnedMesh) return;
     if (!o.visible || Array.isArray(o.material)) {
@@ -392,8 +452,11 @@ export function optimizeCarHolder(built, cacheKey) {
     }
     const m = o.material;
     const paintIdx = paintMaterials.indexOf(m);
-    const key = paintIdx >= 0 ? `paint:${m.name}` : m.uuid;
-    if (!buckets.has(key)) buckets.set(key, { material: m, meshes: [] });
+    // Cabin parts (seats, dashboard, steering wheel) go in their own meshes so they can be
+    // switched off once the car is too far away for them to show through the glass
+    const cabin = paintIdx < 0 && !m.transparent && isInsideCabin(o, shell, box);
+    const key = (paintIdx >= 0 ? `paint:${m.name}` : m.uuid) + (cabin ? '|cabin' : '');
+    if (!buckets.has(key)) buckets.set(key, { material: m, meshes: [], cabin });
     buckets.get(key).meshes.push(o);
   });
 
@@ -416,17 +479,45 @@ export function optimizeCarHolder(built, cacheKey) {
     mergedGeometryCache.set(cacheKey, cached);
   }
 
+  // AI cars: a lighter copy of the per-material meshes for close range, and one vertex-coloured
+  // mesh (a single draw call) for everything further away
+  const lodKey = `${cacheKey}|${paintMaterials.map((m) => m.color.getHexString()).join()}`;
+  let lod = lodGeometryCache.get(lodKey);
+  if (lodBudget && !lod) {
+    let total = 0;
+    for (const geo of cached.values()) total += triangleCount(geo);
+    const keepNear = Math.min(1, lodBudget.nearTris / total);
+    const keepFar = Math.min(1, lodBudget.farTris / total);
+    const near = new Map();
+    const farParts = [];
+    for (const [key, geo] of cached) {
+      near.set(key, keepNear < 1 ? simplifyGeometry(geo, triangleCount(geo) * keepNear, lodBudget.nearError) : geo);
+      const material = buckets.get(key)?.material;
+      if (!material || key.endsWith('|cabin')) continue;
+      const light = simplifyGeometry(geo, triangleCount(geo) * keepFar, lodBudget.farError, true);
+      farParts.push(flatColoured(light, averageColour(material)));
+    }
+    const far = farParts.length ? mergeGeometries(farParts, false) : null;
+    farParts.forEach((g) => g.dispose());
+    far?.computeBoundingSphere();
+    lod = { near, far };
+    lodGeometryCache.set(lodKey, lod);
+  }
+  if (!lodBudget) lod = null;
+
   const optimized = new THREE.Group();
+  const cabinMeshes = [];
   for (const [key, b] of buckets) {
     const geo = cached.get(key);
     if (!geo) {
       b.meshes.forEach((o) => keep.push(o));
       continue;
     }
-    const mesh = new THREE.Mesh(geo, b.material);
+    const mesh = new THREE.Mesh(lod ? lod.near.get(key) : geo, b.material);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     optimized.add(mesh);
+    if (b.cabin) cabinMeshes.push(mesh);
   }
   const rel = new THREE.Matrix4();
   for (const o of keep) {
@@ -438,7 +529,32 @@ export function optimizeCarHolder(built, cacheKey) {
   }
   const out = new THREE.Group();
   out.add(optimized);
+  out.userData.cabinMeshes = cabinMeshes;
+  out.userData.nearGroup = optimized;
+  if (lod?.far) {
+    const farMesh = new THREE.Mesh(lod.far, farLodMaterial);
+    farMesh.castShadow = true;
+    farMesh.visible = false;
+    out.add(farMesh);
+    out.userData.farMesh = farMesh;
+  }
   return { ...built, holder: out };
+}
+
+/** True when the mesh lies wholly inside the passenger cell of a car whose bounds are `shell` (+X forward). */
+function isInsideCabin(mesh, shell, box) {
+  box.setFromObject(mesh);
+  const sx = shell.max.x - shell.min.x;
+  const sy = shell.max.y - shell.min.y;
+  const sz = shell.max.z - shell.min.z;
+  return (
+    box.min.x > shell.min.x + sx * 0.2 &&
+    box.max.x < shell.max.x - sx * 0.22 &&
+    box.min.z > shell.min.z + sz * 0.1 &&
+    box.max.z < shell.max.z - sz * 0.1 &&
+    box.min.y > shell.min.y + sy * 0.22 &&
+    box.max.y < shell.max.y - sy * 0.04
+  );
 }
 
 /**

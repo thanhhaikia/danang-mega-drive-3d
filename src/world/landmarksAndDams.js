@@ -1,3 +1,4 @@
+import { mergeStaticMeshes } from '../render/staticMerge.js';
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import {
@@ -57,6 +58,8 @@ export class LandmarksAndDams {
     this.onTollSmash = null;
     this.onPrototypeHeist = null;
 
+    const group = this.map.horizonGroup;
+    const before = new Set(group.children);
     this._buildRiverSafetyCurbs();
     this._buildDragonBridgeRealGPS();
     this._buildSongHanBridgeRealGPS();
@@ -65,6 +68,11 @@ export class LandmarksAndDams {
     this._buildSonTraCoastalPass();
     this._buildMarinaAndTollPlaza();
     this._buildGarages();
+    // Moving parts keep their own meshes; the rest becomes one mesh per material per cell
+    for (const o of [this.swingSpanGroup, this.prototypeRing, this.prototypeCarGroup, this.spillwayMistMesh, ...this.garageRings]) {
+      if (o) o.userData.dynamic = true;
+    }
+    mergeStaticMeshes(group.children.filter((c) => !before.has(c)), group);
   }
 
   _buildRiverSafetyCurbs() {
@@ -616,7 +624,10 @@ export class LandmarksAndDams {
     if (!this.heistCompleted && this.prototypeCarGroup) {
       this.prototypeCarGroup.rotation.y = elapsed * 0.9;
       this.prototypeRing.rotation.z = -elapsed * 1.8;
-      if (playerPos && Math.hypot(playerPos.x - PROTOTYPE_HEIST_POS.x, playerPos.z - PROTOTYPE_HEIST_POS.z) < 7.5) {
+      const heistDist = playerPos ? Math.hypot(playerPos.x - PROTOTYPE_HEIST_POS.x, playerPos.z - PROTOTYPE_HEIST_POS.z) : 0;
+      // The showcase car is 700k triangles: not worth drawing from across the city
+      this.prototypeCarGroup.visible = heistDist < 220;
+      if (playerPos && heistDist < 7.5) {
         this.heistCompleted = true;
         this.prototypeCarGroup.visible = false;
         if (this.onPrototypeHeist) this.onPrototypeHeist();

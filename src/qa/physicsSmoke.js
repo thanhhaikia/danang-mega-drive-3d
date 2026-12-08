@@ -368,6 +368,10 @@ export async function runPhysicsSmoke(game, { onLog = () => {}, only = null } = 
   record('pedestrian spawn overlap', totals.pedSpawnOverlap === 0, `${totals.pedSpawnOverlap} of ${totals.pedSpawns} spawns`);
   record('pedestrian spawn inside obstacle', totals.pedSpawnInObstacle === 0, `${totals.pedSpawnInObstacle} of ${totals.pedSpawns} spawns`);
 
+  const hats = streetscape.countPedestrianConicalHats();
+  const walkers = streetscape.pedestrians.filter((p) => p.ready && !p.parked).length;
+  record('no conical hat (nón lá) on any pedestrian', hats === 0 && walkers > 0, `hats=${hats} on ${walkers} active pedestrians`);
+
   ts._respawn = respawn;
   streetscape._relocatePedestrian = relocate;
   const s5 = spot(5);

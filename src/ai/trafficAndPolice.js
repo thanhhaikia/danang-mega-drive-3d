@@ -14,6 +14,7 @@ import {
 import {
   buildNormalizedCarInstance,
   optimizeCarHolder,
+  AI_CAR_LOD,
   CAR_BRANDS,
   loadCarGltf,
   loadCarModelForSpec,
@@ -531,6 +532,20 @@ function getSharedCarGeometries() {
   };
 }
 
+const NEAR_LOD_M = 30;
+
+/** AI car level of detail: the full model within 30 m, a single flat-coloured mesh beyond. */
+export function setCarLod(group, dist) {
+  const lod = group.userData.lod;
+  if (!lod?.farMesh) return;
+  // 3 m of hysteresis so a car pacing the player at the threshold does not flicker
+  const near = lod.near ? dist < NEAR_LOD_M + 3 : dist < NEAR_LOD_M;
+  if (near === lod.near) return;
+  lod.near = near;
+  lod.nearGroup.visible = near;
+  lod.farMesh.visible = !near;
+}
+
 export function createVehicleMesh(kind, colorHex, index = 0) {
   const group = new THREE.Group();
 
@@ -782,10 +797,13 @@ export function createVehicleMesh(kind, colorHex, index = 0) {
       .then(({ gltf, spec: modelSpec }) => {
         const built = optimizeCarHolder(
           buildNormalizedCarInstance(gltf, { ...modelSpec, defaultColor: 0xf8fafc, groundOffsetY: 0.02 }),
-          `${patrolSpec.id}|police`
+          `${patrolSpec.id}|police`,
+          AI_CAR_LOD
         );
-        group.remove(fallbackCarHolder);
         group.add(built.holder);
+        group.remove(fallbackCarHolder);
+        group.userData.lod = { ...built.holder.userData, near: null };
+        setCarLod(group, 0);
         const { lightRefs } = attachRaycastClampedCsgtKit(group, built.holder, index, false);
         if (lightRefs) {
           strobeCtrl.redMat = lightRefs.redEmitterMat;
@@ -807,9 +825,11 @@ export function createVehicleMesh(kind, colorHex, index = 0) {
     loadCarModelForSpec(chosenBrand)
       .then(({ gltf, spec: modelSpec }) => {
         const aiCarSpec = { ...modelSpec, defaultColor: colorHex, groundOffsetY: 0.02 };
-        const built = optimizeCarHolder(buildNormalizedCarInstance(gltf, aiCarSpec), `${chosenBrand.id}|ai`);
-        group.remove(fallbackCarHolder);
+        const built = optimizeCarHolder(buildNormalizedCarInstance(gltf, aiCarSpec), `${chosenBrand.id}|ai`, AI_CAR_LOD);
         group.add(built.holder);
+        group.remove(fallbackCarHolder);
+        group.userData.lod = { ...built.holder.userData, near: null };
+        setCarLod(group, 0);
 
         // Raycast-clamped glowing TAXI roof sign on Mai Linh Green / Tiên Sa Yellow taxis!
         const isTaxi = colorHex === 0x16a34a || colorHex === 0xfacc15;
@@ -1701,6 +1721,7 @@ export class TrafficAndPoliceSystem {
       }
       u.mesh.position.copy(u.body.position);
       u.mesh.quaternion.copy(u.body.quaternion);
+      setCarLod(u.mesh, Math.hypot(pPos.x - u.body.position.x, pPos.z - u.body.position.z));
     }
 
     // Active Vietnamese CSGT Police Cruisers with Dual-Burst Optical LED Strobe Pattern!
@@ -1733,6 +1754,7 @@ export class TrafficAndPoliceSystem {
         p.knockedTimer -= dt;
         if (p.body.velocity.y > 1.2) p.body.velocity.y = 1.2;
       } else if (!chasing) {
+        setCarLod(p.mesh, distToPlayer);
         if (distToPlayer > 480) {
           p.loopIdx = pPos.z > 1450 ? 6 : i % 4;
           const lp = this._loop(p);
@@ -1835,6 +1857,8 @@ export class TrafficAndPoliceSystem {
 
       p.mesh.position.copy(p.body.position);
       p.mesh.quaternion.copy(p.body.quaternion);
+      setCarLod(p.mesh, distToPlayer);
+      p.mesh.visible = distToPlayer < 450; // beyond the fog; the CSGT kit alone is 20 draw calls
     }
 
     this.nearestPoliceDist = minDist;

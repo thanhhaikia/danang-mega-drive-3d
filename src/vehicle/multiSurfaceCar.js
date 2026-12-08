@@ -6,6 +6,7 @@ import {
   CAR_BRANDS,
   CAR_PAINTS,
   loadCarGltf,
+  optimizeCarHolder,
   loadCarModelForSpec,
   hasLineupModel,
 } from './carCatalog.js';
@@ -362,7 +363,8 @@ export class MultiSurfaceCar {
           this.activeModelHolder = null;
         }
 
-        const built = buildNormalizedCarInstance(gltf, modelSpec);
+        // One mesh per material: a Sketchfab car is 200+ sub-meshes, each its own draw call
+        const built = optimizeCarHolder(buildNormalizedCarInstance(gltf, modelSpec), `${modelSpec.url}|player`);
         this.activeModelHolder = built.holder;
         this.paintMaterials = built.paintMaterials;
 

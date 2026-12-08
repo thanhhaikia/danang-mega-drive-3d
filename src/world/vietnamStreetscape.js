@@ -4,6 +4,8 @@ import { getPbrMaps, applyWorldSpaceUv } from '../render/realism.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { COLLISION_GROUPS, createNeonSignTexture } from './mergedMapBuilder.js';
 import { loadCarGltf } from '../vehicle/carCatalog.js';
+import { mergeStaticMeshes } from '../render/staticMerge.js';
+import { simplifyGeometry, triangleCount } from '../render/simplify.js';
 
 function createCloudySkyTexture() {
   const w = 1024;
@@ -349,22 +351,35 @@ export class VietnamStreetscape {
     this.skyDome = null;
     this.hasHdriSky = false;
     this.treeCells = [];
+    this.pedDrawDistance = 110;
+    this.pedDrawLimit = 14;
     this.trafficLights = [];
     this.pedestrians = [];
     this.glowTex = createLightGlowTexture();
 
     this._buildSkyDome();
-    this._buildAvenueMarkingsMediansAndLamps();
-    this._buildTrafficLightsAtIntersections();
-    this._buildLushRoadsideTreesAndPoles();
-    this._buildVietnameseShophousesAndQL1AScene();
-    this._buildHighwayDirectionSignsAndCrosswalks();
+    this._mergeBuilt(() => {
+      this._buildAvenueMarkingsMediansAndLamps();
+      this._buildTrafficLightsAtIntersections();
+      this._buildLushRoadsideTreesAndPoles();
+      this._buildVietnameseShophousesAndQL1AScene();
+      this._buildHighwayDirectionSignsAndCrosswalks();
+    });
     this._buildAnimatedPedestrians();
     mapBuilder.onRoadNetwork((net) => {
-      this.furniture = new RealStreetFurniture(this, net);
-      this._buildDirectionBoards(net);
+      this._mergeBuilt(() => {
+        this.furniture = new RealStreetFurniture(this, net);
+        this._buildDirectionBoards(net);
+      });
       this._adoptSidewalkPaths(net.walkRuns);
     });
+  }
+
+  /** Runs `build`, then folds the static meshes it added to the group into one mesh per material per cell. */
+  _mergeBuilt(build) {
+    const before = new Set(this.group.children);
+    build();
+    mergeStaticMeshes(this.group.children.filter((c) => !before.has(c)), this.group);
   }
 
   _buildSkyDome() {
@@ -625,15 +640,19 @@ export class VietnamStreetscape {
         const rawH = Math.max(0.1, geo.boundingBox.max.y - minY);
         geo.translate(0, -minY, 0);
 
-        // Split into ~300 m cells so frustum + distance culling skip far trees (was one 3M-tri draw)
+        // 80 m cells: the cells around the player draw the detailed tree, the rest a light one
+        const lodGeometries = [simplifyGeometry(geo, 6000, 0.02), simplifyGeometry(geo, 1100, 0.2)];
         const cells = new Map();
         treeCoords.forEach((tc, idx) => {
-          const key = `${Math.floor(tc[0] / 300)},${Math.floor(tc[1] / 300)}`;
+          const key = `${Math.floor(tc[0] / 80)},${Math.floor(tc[1] / 80)}`;
           if (!cells.has(key)) cells.set(key, []);
           cells.get(key).push([tc, idx]);
         });
         for (const list of cells.values()) {
-          const inst = new THREE.InstancedMesh(geo, banyanMesh.material, list.length);
+          const inst = new THREE.InstancedMesh(lodGeometries[1], banyanMesh.material, list.length);
+          inst.userData.lodGeometries = lodGeometries;
+          inst.userData.lodDist = 75;
+          inst.userData.range = 420;
           inst.castShadow = true;
           inst.receiveShadow = true;
           let cx = 0;
@@ -1035,7 +1054,6 @@ export class VietnamStreetscape {
     const pantsPalette = [0x1e293b, 0x0f172a, 0x334155, 0x1e3a5f, 0x44403c];
     const skinMat = new THREE.MeshStandardMaterial({ color: 0xe5b89b, roughness: 0.68 });
     const hairMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.88 });
-    const nonLaMat = new THREE.MeshStandardMaterial({ color: 0xfde68a, roughness: 0.72, side: THREE.DoubleSide });
 
     const paths = [
       { x0: -510, z0: 27.5, x1: -374, z1: 23.5, count: 6 },
@@ -1071,11 +1089,7 @@ export class VietnamStreetscape {
         head.position.y = 1.48;
         fallbackBody.add(torso, head);
 
-        if (idx % 4 === 1) {
-          const nonLa = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.15, 12), nonLaMat);
-          nonLa.position.y = 1.60;
-          fallbackBody.add(nonLa);
-        } else {
+        {
           const hair = new THREE.Mesh(
             new THREE.SphereGeometry(0.102, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.56),
             hairMat
@@ -1128,7 +1142,6 @@ export class VietnamStreetscape {
           dir,
           speed,
           phase: idx * 1.37,
-          wearsNonLa: idx % 7 === 2,
         });
         idx++;
       }
@@ -1157,6 +1170,10 @@ export class VietnamStreetscape {
             if (Math.hypot(fwd.x, fwd.z) > 0.005) yawFix = -Math.atan2(-fwd.z, fwd.x);
           }
           const height = new THREE.Box3().setFromObject(scene).getSize(new THREE.Vector3()).y || 1.75;
+          // Walkers are never seen from closer than the kerb: a third of the triangles is enough
+          scene.traverse((o) => {
+            if (o.isMesh) o.geometry = simplifyGeometry(o.geometry, triangleCount(o.geometry) * 0.34, 0.01);
+          });
           return { scene, clip, yawFix, height, woman: name.startsWith('woman') };
         });
 
@@ -1180,20 +1197,6 @@ export class VietnamStreetscape {
           ped.fallbackBody.visible = false;
           ped.ready = true;
 
-          if (ped.wearsNonLa) {
-            // Worn on the head bone so the hat follows the walk cycle instead of hovering
-            const head = clonedChar.getObjectByName('Bip01_Head');
-            if (head) {
-              ped.root.updateMatrixWorld(true);
-              const nonLa = new THREE.Mesh(new THREE.ConeGeometry(0.25, 0.13, 14), nonLaMat);
-              const crown = head.getWorldPosition(new THREE.Vector3());
-              nonLa.position.set(crown.x, ped.root.position.y + humanHeight - 0.02, crown.z);
-              this.scene.add(nonLa);
-              nonLa.updateMatrixWorld(true);
-              head.attach(nonLa);
-            }
-          }
-
           const mixer = new THREE.AnimationMixer(clonedChar);
           const action = mixer.clipAction(tpl.clip);
           action.timeScale = ped.speed * 0.72;
@@ -1203,6 +1206,17 @@ export class VietnamStreetscape {
         }
       })
       .catch((err) => console.warn('Pedestrian models failed to load', err));
+  }
+
+  /** Conical hats (nón lá) on any pedestrian; must stay 0. */
+  countPedestrianConicalHats() {
+    let hats = 0;
+    for (const ped of this.pedestrians) {
+      ped.root.traverse((o) => {
+        if (o.isMesh && (o.geometry.type === 'ConeGeometry' || /non.?la|conical/i.test(o.name))) hats++;
+      });
+    }
+    return hats;
   }
 
   /** Straight stretches of real sidewalk; city pedestrians are pooled onto the ones near the player. */
@@ -1359,7 +1373,10 @@ export class VietnamStreetscape {
 
     if (playerPos) {
       for (const cell of this.treeCells) {
-        cell.visible = Math.hypot(cell.userData.cx - playerPos.x, cell.userData.cz - playerPos.z) < (cell.userData.range || 750);
+        const d = Math.hypot(cell.userData.cx - playerPos.x, cell.userData.cz - playerPos.z);
+        cell.visible = d < (cell.userData.range || 750);
+        const lods = cell.userData.lodGeometries;
+        if (lods && cell.visible) cell.geometry = lods[d < cell.userData.lodDist ? 0 : 1];
       }
     }
 
@@ -1371,15 +1388,20 @@ export class VietnamStreetscape {
       this._lastPedPool = nowMs;
       nearbyPaths = this.pedPaths.filter((path) => {
         const d = Math.hypot((path.x0 + path.x1) * 0.5 - playerPos.x, (path.z0 + path.z1) * 0.5 - playerPos.z);
-        return d > 20 && d < 130;
+        return d > 14 && d < 95;
       });
+    }
+    if (repool) {
+      // Only the nearest walkers are drawn: each one costs several draw calls
+      const byDist = this.pedestrians.filter((p) => !p.parked && p.ready).sort((a, b) => (a.dist || 0) - (b.dist || 0));
+      byDist.forEach((p, i) => (p.crowded = i >= this.pedDrawLimit));
     }
     for (const ped of this.pedestrians) {
       if (ped.pooled) {
         if (repool) {
           const far =
             ped.parked ||
-            Math.hypot(ped.root.position.x - playerPos.x, ped.root.position.z - playerPos.z) > 190;
+            Math.hypot(ped.root.position.x - playerPos.x, ped.root.position.z - playerPos.z) > 125;
           if (far) this._relocatePedestrian(ped, nearbyPaths);
         }
         if (ped.parked) continue;
@@ -1407,7 +1429,9 @@ export class VietnamStreetscape {
       const px = ped.x0 + (ped.x1 - ped.x0) * ped.t - (ped.z1 - ped.z0) * lane;
       const pz = ped.z0 + (ped.z1 - ped.z0) * ped.t + (ped.x1 - ped.x0) * lane;
 
-      if (playerPos && Math.hypot(px - playerPos.x, pz - playerPos.z) > 380) {
+      const dist = playerPos ? Math.hypot(px - playerPos.x, pz - playerPos.z) : 0;
+      ped.dist = dist;
+      if (dist > this.pedDrawDistance || ped.crowded) {
         ped.root.visible = false;
         continue;
       }
