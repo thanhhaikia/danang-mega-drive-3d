@@ -321,7 +321,7 @@ export async function runPhysicsSmoke(game, { onLog = () => {}, only = null } = 
       if (!ts._respawn(unit, body.position)) ts._respawn(unit, body.position, Infinity);
     }
     delete ts.routes[98];
-    const pass = touched && m.maxVy < 3.5 && m.maxLift < 1.3 && m.minUp > 0.85 && unitLift < 1.2;
+    const pass = touched && m.maxVy < 1.0 && m.maxLift < 1.0 && m.minUp > 0.95 && unitLift < 0.5;
     record('light AI bump', pass, `contact=${touched} playerMaxVy=${m.maxVy.toFixed(2)} m/s playerMaxLift=${m.maxLift.toFixed(2)} m minUp=${m.minUp.toFixed(2)} aiMaxLift=${unitLift.toFixed(2)} m`);
   }
 

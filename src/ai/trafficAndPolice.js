@@ -876,6 +876,40 @@ export class TrafficAndPoliceSystem {
     this.map = mapBuilder;
     this.scene = mapBuilder.scene;
     this.world = mapBuilder.world;
+    // Car-on-car box contacts resolve inside the solver; clamp right after every substep so a light
+    // touch cannot throw either car upwards or roll it before the next frame gets to damp it
+    this.world.addEventListener('postStep', () => {
+      if (!(this.playerBumpTimer > 0)) {
+        if (this.bumpRide != null) {
+          this.bumpRide = null;
+          for (const u of this.trafficPool) u.bumpRide = null;
+          for (const u of this.policePool) u.bumpRide = null;
+        }
+        return;
+      }
+      const settle = (b) => {
+        if (b.velocity.y > 0.6) b.velocity.y = 0.6;
+        b.angularVelocity.x *= 0.5;
+        b.angularVelocity.z *= 0.5;
+      };
+      // Overlapping boxes also separate upwards: neither car may climb onto the one it touched
+      const hold = (b, owner) => {
+        settle(b);
+        const ride = b.position.y - this.map.getElevationAt(b.position.x, b.position.z);
+        if (owner.bumpRide == null) owner.bumpRide = ride;
+        else if (ride > owner.bumpRide + 0.12) {
+          b.position.y -= ride - owner.bumpRide - 0.12;
+          if (b.velocity.y > 0) b.velocity.y = 0;
+        }
+      };
+      if (this.playerBody) hold(this.playerBody, this);
+      for (const pool of [this.trafficPool, this.policePool]) {
+        for (const u of pool) {
+          if (u.active && u.knockedTimer > 0) hold(u.body, u);
+          else u.bumpRide = null;
+        }
+      }
+    });
     this.groundMaterial = mapBuilder.groundMaterial;
     this.audio = audio;
 
@@ -1648,7 +1682,7 @@ export class TrafficAndPoliceSystem {
         u.displaced = true;
         u.body.collisionFilterMask = COLLISION_GROUPS.VEHICLE | COLLISION_GROUPS.WALL | COLLISION_GROUPS.GROUND;
         // A shunted car slides and spins; box-on-box contacts must not launch it
-        if (u.body.velocity.y > 1.2) u.body.velocity.y = 1.2;
+        if (u.body.velocity.y > 0.6) u.body.velocity.y = 0.6;
         u.body.angularVelocity.x *= 0.8;
         u.body.angularVelocity.z *= 0.8;
         u.mesh.position.copy(u.body.position);
@@ -1786,7 +1820,7 @@ export class TrafficAndPoliceSystem {
         p.knockedTimer > 0 ? COLLISION_GROUPS.VEHICLE | COLLISION_GROUPS.GROUND | COLLISION_GROUPS.WALL : COLLISION_GROUPS.VEHICLE;
       if (p.knockedTimer > 0) {
         p.knockedTimer -= dt;
-        if (p.body.velocity.y > 1.2) p.body.velocity.y = 1.2;
+        if (p.body.velocity.y > 0.6) p.body.velocity.y = 0.6;
       } else if (!chasing) {
         setCarLod(p.mesh, distToPlayer);
         if (distToPlayer > 480) {

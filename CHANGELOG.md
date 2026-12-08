@@ -6,7 +6,7 @@
 - Thời gian trò chơi không chạy nhanh hơn 2 bước con `1/60 s` của `world.step`; code không có giới hạn FPS nào, tốc độ khung hình chỉ phụ thuộc máy.
 - Teleport, đổi xe và phím R: vận tốc và vận tốc góc về 0, xe dựng thẳng đúng hướng, độ bền 100 %, mức truy nã 0, xe CSGT đang đuổi được thu hồi. Game không ghi gì vào `localStorage`.
 - Biển báo đổ từ 1 km/h; xe mất 3–13 % tốc độ theo tốc độ va chạm.
-- Sau khi chạm xe AI, vận tốc đứng của xe người chơi bị chặn ở 0,6 m/s.
+- Chạm xe AI: sau mỗi bước con, vận tốc đứng của cả hai xe bị chặn ở 0,6 m/s, lắc ngang/dọc bị hãm và không xe nào được nâng quá 12 cm so với lúc chạm. Mục test "light AI bump" trước đây đạt/trượt thất thường (2/6 lần trượt ở bản `54b4109`); nay 8/8 lần đạt với ngưỡng chặt hơn.
 - Test headless thêm 2 mục: "biển đổ khi chạm chậm" và "teleport/đổi xe reset xe".
 
 ### Hiệu năng
