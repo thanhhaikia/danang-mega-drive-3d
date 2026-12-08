@@ -7,6 +7,7 @@ import {
   CAR_PAINTS,
   loadCarGltf,
   loadCarModelForSpec,
+  hasLineupModel,
 } from './carCatalog.js';
 import {
   createCarDriverFigure,
@@ -328,7 +329,7 @@ export class MultiSurfaceCar {
       this.plateMesh.position.y = spec.id === 'mercedes' || spec.fallbackId === 'mercedes' ? -0.18 : -0.15;
     }
 
-    if (spec.procedural) {
+    if (spec.procedural && !hasLineupModel(spec.id)) {
       if (this.activeModelHolder) this.chassisGroup.remove(this.activeModelHolder);
       const { group, paintMat } = createVehicleMesh(spec.procedural, spec.defaultColor);
       const box = new THREE.Box3().setFromObject(group);

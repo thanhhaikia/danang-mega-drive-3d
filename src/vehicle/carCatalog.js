@@ -246,8 +246,8 @@ function getLineupManifest() {
   if (!lineupManifest) {
     lineupManifest = fetch('/models/lineup/manifest.json')
       .then((r) => (r.ok ? r.json() : {}))
-      .then((m) => new Set(m.available || []))
-      .catch(() => new Set());
+      .then((m) => ({ ids: new Set(m.available || []), overrides: m.overrides || {} }))
+      .catch(() => ({ ids: new Set(), overrides: {} }));
   }
   return lineupManifest;
 }
@@ -269,17 +269,36 @@ function placeholderSpec(spec) {
   };
 }
 
+let lineupIdsLoaded = new Set();
+getLineupManifest().then((m) => (lineupIdsLoaded = m.ids));
+/** Sync check; the manifest is fetched at startup, long before the player opens the showroom. */
+export function hasLineupModel(id) {
+  return lineupIdsLoaded.has(id);
+}
+
 /** Resolves which GLB + normalization spec to use for a catalog entry. */
 export async function loadCarModelForSpec(spec) {
-  if (spec.url) return { gltf: await loadCarGltf(spec.url), spec };
-  if ((await getLineupManifest()).has(spec.id)) {
-    const own = { ...spec, url: `/models/lineup/${spec.id}.glb` };
+  const manifest = await getLineupManifest();
+  if (manifest.ids.has(spec.id)) {
+    const o = manifest.overrides[spec.id] || {};
+    // Node hints and refSpan belong to the old body; the lineup GLB is scaled by its real length
+    const own = {
+      ...spec,
+      url: `/models/lineup/${spec.id}.glb`,
+      refSpan: undefined,
+      frontHint: undefined,
+      rearHint: undefined,
+      yawDeg: o.yawDeg || 0,
+      paintMatchers: o.paint || spec.paintMatchers || [],
+      hideMeshes: o.hide,
+    };
     try {
       return { gltf: await loadCarGltf(own.url), spec: own };
     } catch (err) {
       console.warn('Lineup GLB failed, using placeholder body:', own.url, err);
     }
   }
+  if (spec.url) return { gltf: await loadCarGltf(spec.url), spec };
   const fallback = placeholderSpec(spec);
   return { gltf: await loadCarGltf(fallback.url), spec: fallback };
 }
@@ -455,7 +474,7 @@ export function buildNormalizedCarInstance(gltf, spec) {
   }
 
   const orientGroup = new THREE.Group();
-  orientGroup.rotation.y = yawFix;
+  orientGroup.rotation.y = yawFix + THREE.MathUtils.degToRad(spec.yawDeg || 0);
   orientGroup.add(rootClone);
   orientGroup.updateMatrixWorld(true);
 
@@ -484,7 +503,7 @@ export function buildNormalizedCarInstance(gltf, spec) {
       meshBox.setFromObject(child);
       meshBox.getSize(meshSize);
       child.userData.authoredVisible ??= child.visible;
-      const isBackdrop = meshSize.x > 6.8 || meshSize.z > 6.8;
+      const isBackdrop = meshSize.x > 6.8 || meshSize.z > 6.8 || spec.hideMeshes?.some((h) => child.name.startsWith(h));
       child.visible = child.userData.authoredVisible && !isBackdrop;
       if (!isBackdrop) carBox.union(meshBox);
     });
