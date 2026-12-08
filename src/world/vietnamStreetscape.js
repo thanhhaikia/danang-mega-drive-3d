@@ -1090,43 +1090,40 @@ export class VietnamStreetscape {
           dir,
           speed,
           phase: idx * 1.37,
-          wearsNonLa: idx % 3 === 1,
+          wearsNonLa: idx % 7 === 2,
         });
         idx++;
       }
     }
 
-    // Stream real rigged 3D textured human characters (/models/rider_man.glb & /models/walker_woman.glb)!
-    Promise.all([loadCarGltf('/models/rider_man.glb'), loadCarGltf('/models/walker_woman.glb')])
-      .then(([manGltf, womanGltf]) => {
-        const prepareTemplate = (gltf) => {
-          const rawWalk =
-            gltf.animations.find((a) => a.name.toLowerCase().includes('walk')) || gltf.animations[0];
-          const cleanClip = rawWalk ? sanitizeWalkClipRootMotion(rawWalk) : null;
+    // Realistic rigged adults (Microsoft Rocketbox, MIT) sharing one skeleton and two walk cycles
+    const PEOPLE = ['woman_1', 'man_1', 'woman_2', 'man_2', 'woman_3', 'man_3', 'woman_4', 'man_4'];
+    const urls = [...PEOPLE, 'walk_f', 'walk_m'].map((n) => `/models/people/${n}.glb`);
+    Promise.all(urls.map((u) => loadCarGltf(u)))
+      .then((gltfs) => {
+        const walkClips = { woman: gltfs[PEOPLE.length].animations[0], man: gltfs[PEOPLE.length + 1].animations[0] };
+        const templates = PEOPLE.map((name, i) => {
+          const scene = gltfs[i].scene;
+          scene.updateMatrixWorld(true);
+          const names = new Set();
+          scene.traverse((o) => names.add(o.name));
+          // Keep only the tracks this character has bones for; pin the root so the walk stays in place
+          const clip = sanitizeWalkClipRootMotion(walkClips[name.split('_')[0]]);
+          clip.tracks = clip.tracks.filter((t) => names.has(t.name.slice(0, t.name.lastIndexOf('.'))));
 
-          // Measure bind-pose toe-to-ankle forward direction once
-          gltf.scene.updateMatrixWorld(true);
-          const toe = gltf.scene.getObjectByName('L_ToeBase');
-          const foot = gltf.scene.getObjectByName('L_Foot');
+          const toe = scene.getObjectByName('Bip01_L_Toe0');
+          const foot = scene.getObjectByName('Bip01_L_Foot');
           let yawFix = 0;
           if (toe && foot) {
-            const tp = new THREE.Vector3();
-            const fp = new THREE.Vector3();
-            toe.getWorldPosition(tp);
-            foot.getWorldPosition(fp);
-            const fwd = tp.sub(fp);
-            if (Math.hypot(fwd.x, fwd.z) > 0.005) {
-              yawFix = -Math.atan2(-fwd.z, fwd.x);
-            }
+            const fwd = toe.getWorldPosition(new THREE.Vector3()).sub(foot.getWorldPosition(new THREE.Vector3()));
+            if (Math.hypot(fwd.x, fwd.z) > 0.005) yawFix = -Math.atan2(-fwd.z, fwd.x);
           }
-          return { scene: gltf.scene, clip: cleanClip, yawFix };
-        };
-
-        const manTpl = prepareTemplate(manGltf);
-        const womanTpl = prepareTemplate(womanGltf);
+          const height = new THREE.Box3().setFromObject(scene).getSize(new THREE.Vector3()).y || 1.75;
+          return { scene, clip, yawFix, height, woman: name.startsWith('woman') };
+        });
 
         for (const ped of this.pedestrians) {
-          const tpl = ped.id % 2 === 0 ? womanTpl : manTpl;
+          const tpl = templates[ped.id % templates.length];
           const clonedChar = SkeletonUtils.clone(tpl.scene);
           clonedChar.traverse((c) => {
             if (c.isMesh) {
@@ -1137,30 +1134,28 @@ export class VietnamStreetscape {
 
           const orient = new THREE.Group();
           orient.rotation.y = tpl.yawFix;
-          const humanHeight = 1.64 + (ped.id % 4) * 0.035;
-          orient.scale.setScalar(humanHeight);
+          const humanHeight = (tpl.woman ? 1.55 : 1.66) + ((ped.id * 7) % 5) * 0.02;
+          orient.scale.setScalar(humanHeight / tpl.height);
           orient.add(clonedChar);
 
           if (ped.wearsNonLa) {
             const nonLa = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.14, 14), nonLaMat);
-            nonLa.position.set(0, humanHeight + 0.04, 0);
+            nonLa.position.set(0, humanHeight + 0.03, 0);
             ped.root.add(nonLa);
           }
 
           ped.root.add(orient);
           ped.fallbackBody.visible = false;
 
-          if (tpl.clip) {
-            const mixer = new THREE.AnimationMixer(clonedChar);
-            const action = mixer.clipAction(tpl.clip);
-            action.timeScale = ped.speed * 0.82;
-            action.play();
-            mixer.setTime((ped.id * 0.43) % Math.max(0.5, tpl.clip.duration));
-            ped.mixer = mixer;
-          }
+          const mixer = new THREE.AnimationMixer(clonedChar);
+          const action = mixer.clipAction(tpl.clip);
+          action.timeScale = ped.speed * 0.72;
+          action.play();
+          mixer.setTime((ped.id * 0.43) % Math.max(0.5, tpl.clip.duration));
+          ped.mixer = mixer;
         }
       })
-      .catch(() => {});
+      .catch((err) => console.warn('Pedestrian models failed to load', err));
   }
 
   /** Straight stretches of real sidewalk; city pedestrians are pooled onto the ones near the player. */

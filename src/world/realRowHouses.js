@@ -235,6 +235,7 @@ export class RealRowHouses {
         for (let z = spawn.z - 10; z <= spawn.z + 10; z += GRID) this.occupied.add(this._key(x, z));
       }
     }
+    this.lots = []; // every generated house: footprint frame, size and whether it is a shop
     const rand = rng(977);
     for (const f of net.frontages) this._buildFrontage(f, rand);
     this._buildMeshes();
@@ -406,6 +407,7 @@ export class RealRowHouses {
     const variant = shop
       ? Math.floor(rand() * SHOP_VARIANTS)
       : SHOP_VARIANTS + Math.floor(rand() * (VARIANTS - SHOP_VARIANTS));
+    this.lots.push({ ax, az, tx, tz, ox, oz, w, d, h, shop, rank });
     const u0 = (variant + 0.004) / VARIANTS;
     const u1 = (variant + 0.996) / VARIANTS;
     this._quad(

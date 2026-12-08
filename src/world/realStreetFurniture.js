@@ -173,6 +173,138 @@ function buildPoleGeometry() {
  * Plants the street network: instanced broadleaf street trees, clipped median hedges, LED street
  * lamps and concrete utility poles with sagging overhead wires, bucketed in 300 m cells for culling.
  */
+// Atlas tiles (4 x 4): sign faces, then grey backs by outline, then the post
+const SIGN_TILES = {
+  speed40: { front: 0, back: 8 },
+  speed50: { front: 1, back: 8 },
+  speed60: { front: 2, back: 8 },
+  noStop: { front: 3, back: 8 },
+  noPark: { front: 4, back: 8 },
+  warnCross: { front: 5, back: 9 },
+  warnPed: { front: 6, back: 9 },
+  pedCross: { front: 7, back: 10 },
+};
+
+function buildSignAtlas() {
+  const T = 128;
+  const c = document.createElement('canvas');
+  c.width = c.height = T * 4;
+  const ctx = c.getContext('2d');
+  const tile = (i, draw) => {
+    ctx.save();
+    ctx.translate((i % 4) * T, Math.floor(i / 4) * T);
+    draw();
+    ctx.restore();
+  };
+  const disc = (fill, ring) => {
+    ctx.beginPath();
+    ctx.arc(64, 64, ring ? 53 : 59, 0, Math.PI * 2);
+    ctx.fillStyle = fill;
+    ctx.fill();
+    if (ring) {
+      ctx.lineWidth = 12;
+      ctx.strokeStyle = ring;
+      ctx.stroke();
+    }
+  };
+  const triangle = (fill, ring) => {
+    ctx.beginPath();
+    ctx.moveTo(64, 10);
+    ctx.lineTo(120, 112);
+    ctx.lineTo(8, 112);
+    ctx.closePath();
+    ctx.lineJoin = 'round';
+    ctx.fillStyle = fill;
+    ctx.fill();
+    if (ring) {
+      ctx.lineWidth = 9;
+      ctx.strokeStyle = ring;
+      ctx.stroke();
+    }
+  };
+  const walker = (x, y, k) => {
+    ctx.fillStyle = '#111827';
+    ctx.beginPath();
+    ctx.arc(x, y, 6 * k, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.lineWidth = 6 * k;
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = '#111827';
+    ctx.beginPath();
+    ctx.moveTo(x, y + 8 * k);
+    ctx.lineTo(x - 2 * k, y + 26 * k);
+    ctx.lineTo(x - 12 * k, y + 42 * k);
+    ctx.moveTo(x - 2 * k, y + 26 * k);
+    ctx.lineTo(x + 10 * k, y + 42 * k);
+    ctx.moveTo(x - 11 * k, y + 20 * k);
+    ctx.lineTo(x, y + 12 * k);
+    ctx.lineTo(x + 11 * k, y + 22 * k);
+    ctx.stroke();
+  };
+  const speed = (text) => () => {
+    disc('#ffffff', '#d7191c');
+    ctx.fillStyle = '#111827';
+    ctx.font = 'bold 50px Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, 64, 67);
+  };
+  const slash = (both) => () => {
+    disc('#1d4ed8', '#d7191c');
+    ctx.lineWidth = 11;
+    ctx.strokeStyle = '#d7191c';
+    ctx.beginPath();
+    ctx.moveTo(27, 27);
+    ctx.lineTo(101, 101);
+    if (both) {
+      ctx.moveTo(101, 27);
+      ctx.lineTo(27, 101);
+    }
+    ctx.stroke();
+  };
+  tile(0, speed('40'));
+  tile(1, speed('50'));
+  tile(2, speed('60'));
+  tile(3, slash(true)); // P.130 cấm dừng và đỗ xe
+  tile(4, slash(false)); // P.131a cấm đỗ xe
+  tile(5, () => {
+    triangle('#fbd116', '#d7191c'); // W.205 đường giao nhau
+    ctx.fillStyle = '#111827';
+    ctx.fillRect(58, 46, 12, 52);
+    ctx.fillRect(40, 66, 48, 12);
+  });
+  tile(6, () => {
+    triangle('#fbd116', '#d7191c'); // W.224 đường người đi bộ cắt ngang
+    walker(66, 50, 1);
+  });
+  tile(7, () => {
+    ctx.fillStyle = '#1d4ed8'; // I.423 đường người đi bộ sang ngang
+    ctx.fillRect(6, 6, 116, 116);
+    ctx.beginPath();
+    ctx.moveTo(64, 18);
+    ctx.lineTo(112, 108);
+    ctx.lineTo(16, 108);
+    ctx.closePath();
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    walker(66, 50, 0.95);
+  });
+  tile(8, () => disc('#8f969c'));
+  tile(9, () => triangle('#8f969c'));
+  tile(10, () => {
+    ctx.fillStyle = '#8f969c';
+    ctx.fillRect(6, 6, 116, 116);
+  });
+  tile(11, () => {
+    ctx.fillStyle = '#a3aab0';
+    ctx.fillRect(0, 0, T, T);
+  });
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
 export class RealStreetFurniture {
   constructor(streetscape, net) {
     this.streetscape = streetscape;
@@ -198,6 +330,63 @@ export class RealStreetFurniture {
     this._plantHedges(net.shrubSpots);
     this._placeLamps(net.lampSpots);
     this._placePoles(net.poleRuns);
+    this._placeSigns(net.signSpots);
+  }
+
+  /** Traffic signs batched into one mesh per cell, all drawn from a single atlas. */
+  _placeSigns(spots) {
+    const mat = new THREE.MeshStandardMaterial({
+      map: buildSignAtlas(),
+      alphaTest: 0.5,
+      roughness: 0.55,
+      metalness: 0.1,
+    });
+    for (const list of this._cells(spots)) {
+      const pos = [];
+      const nor = [];
+      const uv = [];
+      const idx = [];
+      let cx = 0;
+      let cz = 0;
+      const quad = (c, rx, rz, fx, fz, hw, hh, tile) => {
+        const base = pos.length / 3;
+        const u0 = (tile % 4) / 4;
+        const v0 = 1 - (Math.floor(tile / 4) + 1) / 4;
+        for (const [a, b] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+          pos.push(c[0] + rx * hw * a, c[1] + hh * b, c[2] + rz * hw * a);
+          nor.push(fx, 0, fz);
+          uv.push(u0 + (a + 1) * 0.125, v0 + (b + 1) * 0.125);
+        }
+        idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+      };
+      for (const s of list) {
+        cx += s.x / list.length;
+        cz += s.z / list.length;
+        const tile = SIGN_TILES[s.kind];
+        const rx = s.fz;
+        const rz = -s.fx;
+        const y = 2.35;
+        const c = [s.x + s.fx * 0.04, y, s.z + s.fz * 0.04];
+        quad(c, rx, rz, s.fx, s.fz, 0.36, 0.36, tile.front);
+        quad([s.x + s.fx * 0.025, y, s.z + s.fz * 0.025], -rx, -rz, -s.fx, -s.fz, 0.36, 0.36, tile.back);
+        // Galvanised post seen from all four sides
+        for (const [px, pz] of [[s.fx, s.fz], [-s.fx, -s.fz], [rx, rz], [-rx, -rz]]) {
+          quad([s.x + px * 0.035, 1.3, s.z + pz * 0.035], pz, -px, px, pz, 0.035, 1.3, 11);
+        }
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+      geo.setIndex(idx);
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.castShadow = true;
+      mesh.userData.cx = cx;
+      mesh.userData.cz = cz;
+      mesh.userData.range = 300;
+      this.group.add(mesh);
+      this.streetscape.treeCells.push(mesh);
+    }
   }
 
   _cells(items) {

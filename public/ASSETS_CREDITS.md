@@ -48,3 +48,9 @@ Added with `npm run add-model -- <id> <file.glb> "<model name> — <author> (<so
 | `textures/roadasphalt_*.jpg` | Poly Haven – [clean_asphalt](https://polyhaven.com/a/clean_asphalt) | CC0 |
 | `textures/grass_*.jpg` | ambientCG – [Grass004](https://ambientcg.com/view?id=Grass004) | CC0 |
 | `textures/bark_color.jpg`, `textures/leafcluster.png` | Poly Haven – [island_tree_02](https://polyhaven.com/a/island_tree_02) (vỏ cây và lá, ghép lại thành cụm lá) | CC0 |
+
+## Người đi bộ và người lái xe máy
+
+- `public/models/people/*.glb` — 8 nhân vật người lớn (4 nam, 4 nữ), dáng đi bộ và dáng ngồi:
+  [Microsoft Rocketbox Avatar Library](https://github.com/microsoft/Microsoft-Rocketbox), © Microsoft Corporation,
+  giấy phép MIT. Đã chuyển từ FBX sang GLB, thu nhỏ texture và nén meshopt.

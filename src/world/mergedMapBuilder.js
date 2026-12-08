@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RealRoadNetwork, SYNTHETIC_ROADS } from './realRoadNetwork.js';
 import { RealRowHouses } from './realRowHouses.js';
+import { ProximityColliders } from './proximityColliders.js';
 import { getPbrMaps, getWaterNormalMap, applyWorldSpaceUv, applyGroundDetail } from '../render/realism.js';
 import * as CANNON from 'cannon-es';
 
@@ -481,6 +482,28 @@ export class MergedMapBuilder {
     return this.chunks.get(key);
   }
 
+  /** Kerbs, medians, guardrails, row houses, trunks and poles become solid around the player. */
+  _buildStreetColliders() {
+    const col = new ProximityColliders(this.world, this.groundMaterial);
+    const net = this.roadNetwork;
+    for (const [x, z, yaw, hx, hy, hz, isWall] of net.slabs) {
+      col.add(x, z, yaw, hx, hy, hz, isWall ? COLLISION_GROUPS.WALL : COLLISION_GROUPS.GROUND);
+    }
+    for (const lot of this.rowHouses.lots) {
+      const x = lot.ax + lot.tx * lot.w * 0.5 + lot.ox * lot.d * 0.5;
+      const z = lot.az + lot.tz * lot.w * 0.5 + lot.oz * lot.d * 0.5;
+      col.add(x, z, Math.atan2(-lot.tz, lot.tx), lot.w * 0.5, lot.h * 0.5, lot.d * 0.5, COLLISION_GROUPS.WALL);
+    }
+    const TRUNK = { street: 0.2, small: 0.12, median: 0.09 };
+    for (const t of net.treeSpots) col.add(t.x, t.z, 0, TRUNK[t.kind], 1.6, TRUNK[t.kind], COLLISION_GROUPS.WALL);
+    for (const l of net.lampSpots) col.add(l.x, l.z, 0, 0.1, 3, 0.1, COLLISION_GROUPS.WALL);
+    for (const run of net.poleRuns) {
+      for (const [x, z] of run) col.add(x, z, 0, 0.16, 4, 0.16, COLLISION_GROUPS.WALL);
+    }
+    for (const sg of net.signSpots) col.add(sg.x, sg.z, 0, 0.05, 1.3, 0.05, COLLISION_GROUPS.WALL);
+    this.streetColliders = col;
+  }
+
   addStaticBox(x, y, z, hx, hy, hz, group = COLLISION_GROUPS.GROUND, rotZ = 0, rotY = 0) {
     const body = new CANNON.Body({
       mass: 0,
@@ -732,6 +755,7 @@ export class MergedMapBuilder {
         gis.buildings,
         REGIONS.map((r) => r.spawn)
       );
+      this._buildStreetColliders();
     } catch (err) {
       console.warn('Real OSM GIS load warning:', err);
     }
@@ -1058,6 +1082,7 @@ export class MergedMapBuilder {
 
   update(dt, elapsed, playerPos) {
     if (playerPos) {
+      this.streetColliders?.update(playerPos);
       this.sunLight.target.position.set(playerPos.x, 0, playerPos.z);
       if (this.atmosphere === 'day') {
         this.sunLight.position.set(playerPos.x + 180, 310, playerPos.z - 150);

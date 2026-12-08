@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import { getPbrMaps, applyWorldSpaceUv } from '../render/realism.js';
 
+const SIGN_KINDS = {
+  1: ['speed40', 'warnPed', 'noPark', 'warnCross'],
+  2: ['speed50', 'noPark', 'warnPed', 'noStop', 'warnCross', 'pedCross'],
+  3: ['speed60', 'noStop', 'speed50', 'warnPed', 'noPark', 'warnCross', 'pedCross'],
+};
 const KERB_H = 0.16;
 const MEDIAN_H = 0.22;
 const CELL = 48;
@@ -75,6 +80,8 @@ export class RealRoadNetwork {
     this.shrubSpots = []; // median hedges { x, z, yaw, len }
     this.frontages = []; // back edge of each sidewalk run: { rank, pts: [{ x, z, ox, oz }] }
     this.poleRuns = []; // utility pole lines [[x, z], ...] joined by overhead wires
+    this.signSpots = []; // roadside traffic signs: { x, z, fx, fz, kind } facing (fx, fz)
+    this.slabs = []; // physics boxes for raised strips: [x, z, yaw, hx, hy, hz, isWall]
 
     this._prepare(rawRoads);
     this._detectDualCarriageways();
@@ -363,6 +370,17 @@ export class RealRoadNetwork {
     }
   }
 
+  /** Physics box under a raised strip between stations a and b, centred `o` off the road axis. */
+  _slab(a, b, oA, oB, halfWidth, height, isWall = false) {
+    const x0 = a.x + a.nx * oA;
+    const z0 = a.z + a.nz * oA;
+    const x1 = b.x + b.nx * oB;
+    const z1 = b.z + b.nz * oB;
+    const len = Math.hypot(x1 - x0, z1 - z0);
+    if (len < 0.05 || halfWidth < 0.05) return;
+    this.slabs.push([(x0 + x1) * 0.5, (z0 + z1) * 0.5, Math.atan2(-(z1 - z0), x1 - x0), len * 0.5, height * 0.5, halfWidth, isWall]);
+  }
+
   _emitSidewalk(road, side) {
     const { halfW, y, st } = road;
     const sw = SIDEWALK_W[road.rank];
@@ -374,6 +392,9 @@ export class RealRoadNetwork {
     this._strip(road, 'kerb', e0, KERB_H, e1, KERB_H, 'up', keep);
     this._strip(road, 'paving', e1, KERB_H, e2, KERB_H, 'up', keep);
     this._strip(road, 'kerb', e2, KERB_H, e2, 0, side, keep);
+    for (let k = 0; k < keep.length; k++) {
+      if (keep[k]) this._slab(st[k], st[k + 1], (e0 + e2) * 0.5, (e0 + e2) * 0.5, sw * 0.5, KERB_H);
+    }
 
     // Unbroken stretches host street trees, lamps and pedestrians
     const treeGap = road.rank >= 2 ? 13 : 24;
@@ -443,6 +464,22 @@ export class RealRoadNetwork {
           });
         }
       }
+      // QCVN 41 signs on the kerb line, facing the traffic that drives along this side
+      const signGap = road.rank >= 2 ? 85 : 150;
+      const signSlot = Math.floor((a.s + side * 17) / signGap);
+      if (!road.isLink && Math.floor((b.s + side * 17) / signGap) !== signSlot && a.s - runStart > 8) {
+        const o = side * (halfW + 0.5);
+        const l = Math.hypot(b.nx, b.nz) || 1;
+        const travel = road.paired ? 1 : side;
+        const kinds = SIGN_KINDS[Math.min(road.rank, 3)];
+        this.signSpots.push({
+          x: b.x + b.nx * o,
+          z: b.z + b.nz * o,
+          fx: (-travel * b.nz) / l,
+          fz: (travel * b.nx) / l,
+          kind: kinds[(road.idx * 3 + signSlot * 5 + (side > 0 ? 0 : 2)) % kinds.length],
+        });
+      }
       if (road.rank >= 2 && !road.paired) {
         const phase = side > 0 ? 0 : lampGap * 0.5;
         const lampSlot = Math.floor((a.s + phase) / lampGap);
@@ -470,6 +507,13 @@ export class RealRoadNetwork {
     this._strip(road, 'kerbWhite', e0, MEDIAN_H, e1, MEDIAN_H, 'up', keep);
     this._strip(road, 'grass', e1, MEDIAN_H, outer, MEDIAN_H + 0.04, 'up', keep);
     this._strip(road, 'kerbWhite', outer, MEDIAN_H + 0.04, outer, 0, side, keep.map((v, k) => v && !st[k].gap));
+    for (let k = 0; k < keep.length; k++) {
+      if (!keep[k]) continue;
+      const oA = outer(st[k]);
+      const oB = outer(st[k + 1]);
+      const halfWidth = Math.min(Math.abs(oA - e0), Math.abs(oB - e0)) * 0.5;
+      this._slab(st[k], st[k + 1], (e0 + oA) * 0.5, (e0 + oB) * 0.5, halfWidth, MEDIAN_H);
+    }
 
     // One of the two carriageways plants the shared median: lamps, hedges and small trees
     const head = st[st.length - 1];
@@ -505,6 +549,7 @@ export class RealRoadNetwork {
       if (!keep[k]) continue;
       const a = st[k];
       const b = st[k + 1];
+      this._slab(a, b, o, o, 0.1, 0.8, true);
       for (let s = Math.ceil(a.s / 4) * 4; s < b.s; s += 4) {
         const t = (s - a.s) / (b.s - a.s);
         const x = a.x + (b.x - a.x) * t + a.nx * (o + side * 0.08);
