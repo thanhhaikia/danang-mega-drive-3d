@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { RealRoadNetwork, SYNTHETIC_ROADS } from './realRoadNetwork.js';
+import { RealRowHouses } from './realRowHouses.js';
 import { getPbrMaps, getWaterNormalMap, applyWorldSpaceUv, applyGroundDetail } from '../render/realism.js';
 import * as CANNON from 'cannon-es';
 
@@ -440,6 +442,8 @@ export class MergedMapBuilder {
     this.satelliteCanvas = null;
     this.satelliteReady = false;
     this.gisData = null;
+    this.roadNetwork = null;
+    this._roadNetworkListeners = [];
 
     this.hemiLight = null;
     this.sunLight = null;
@@ -456,6 +460,12 @@ export class MergedMapBuilder {
     // Load offline stitched satellite tiles & 6,098 real OSM buildings + 1,063 real streets
     this._loadSatelliteMosaic();
     this._loadRealOsmGisGeometry();
+  }
+
+  /** Runs `cb(roadNetwork)` once the OSM street network has been built. */
+  onRoadNetwork(cb) {
+    if (this.roadNetwork) cb(this.roadNetwork);
+    else this._roadNetworkListeners.push(cb);
   }
 
   getChunkGroup(x, z) {
@@ -509,16 +519,16 @@ export class MergedMapBuilder {
   }
 
   _buildMaterials() {
-    // Real scanned CC0 asphalt (ambientCG) projected in world space: ~6 m per tile on every road/apron
+    // Fine-grained CC0 asphalt (Poly Haven clean_asphalt) projected in world space, 4 m per tile
     this.roadMat = new THREE.MeshStandardMaterial({
-      ...getPbrMaps('asphalt'),
-      color: 0x4d4d4d,
+      ...getPbrMaps('roadasphalt'),
+      color: 0xd8d8d8,
       roughness: 1.0,
       metalness: 0.0,
-      normalScale: new THREE.Vector2(0.45, 0.45),
+      normalScale: new THREE.Vector2(0.6, 0.6),
       envMapIntensity: 0.35,
     });
-    applyWorldSpaceUv(this.roadMat, 6);
+    applyWorldSpaceUv(this.roadMat, 4);
 
     this.buildingMat = new THREE.MeshStandardMaterial({
       map: this.textures.facadeMap,
@@ -713,84 +723,12 @@ export class MergedMapBuilder {
       const res = await fetch('/gis/danang_real_gis.json');
       const gis = await res.json();
       this.gisData = gis;
-      this._buildMergedRealRoads(gis.roads);
+      this.roadNetwork = new RealRoadNetwork(this, gis.roads.concat(SYNTHETIC_ROADS));
+      for (const cb of this._roadNetworkListeners) cb(this.roadNetwork);
       this._buildMergedRealBuildings(gis.buildings);
+      this.rowHouses = new RealRowHouses(this, this.roadNetwork, gis.buildings);
     } catch (err) {
       console.warn('Real OSM GIS load warning:', err);
-    }
-  }
-
-  _buildMergedRealRoads(roads) {
-    const pos = [];
-    const norm = [];
-    const uvs = [];
-    const linePos = [];
-
-    for (const r of roads) {
-      if (r.b) continue; // Bridges are built as 3D elevated decks in LandmarksAndDams!
-      const pts = r.p;
-      const halfW = r.w * 0.5;
-      const isMajor = r.t === 'trunk' || r.t === 'primary';
-      let distAcc = 0;
-
-      for (let i = 0; i < pts.length - 1; i++) {
-        const [x0, z0] = pts[i];
-        const [x1, z1] = pts[i + 1];
-        const dx = x1 - x0;
-        const dz = z1 - z0;
-        const segLen = Math.hypot(dx, dz);
-        if (segLen < 0.3) continue;
-
-        const nx = -dz / segLen;
-        const nz = dx / segLen;
-        const y = isMajor ? 0.055 : 0.042;
-
-        const ax = x0 + nx * halfW;
-        const az = z0 + nz * halfW;
-        const bx = x0 - nx * halfW;
-        const bz = z0 - nz * halfW;
-        const cx = x1 + nx * halfW;
-        const cz = z1 + nz * halfW;
-        const ex = x1 - nx * halfW;
-        const ez = z1 - nz * halfW;
-
-        pos.push(ax, y, az, bx, y, bz, cx, y, cz, bx, y, bz, ex, y, ez, cx, y, cz);
-        for (let k = 0; k < 6; k++) norm.push(0, 1, 0);
-
-        const v0 = distAcc / 14;
-        const v1 = (distAcc + segLen) / 14;
-        uvs.push(0, v0, 1, v0, 0, v1, 1, v0, 1, v1, 0, v1);
-        distAcc += segLen;
-
-        if (isMajor && segLen > 6) {
-          const lw = 0.18;
-          linePos.push(
-            x0 + nx * lw, y + 0.015, z0 + nz * lw,
-            x0 - nx * lw, y + 0.015, z0 - nz * lw,
-            x1 + nx * lw, y + 0.015, z1 + nz * lw,
-            x0 - nx * lw, y + 0.015, z0 - nz * lw,
-            x1 - nx * lw, y + 0.015, z1 - nz * lw,
-            x1 + nx * lw, y + 0.015, z1 + nz * lw
-          );
-        }
-      }
-    }
-
-    if (pos.length > 0) {
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-      geo.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
-      geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-      const mesh = new THREE.Mesh(geo, this.roadMat);
-      mesh.receiveShadow = true;
-      this.horizonGroup.add(mesh);
-    }
-
-    if (linePos.length > 0) {
-      const lGeo = new THREE.BufferGeometry();
-      lGeo.setAttribute('position', new THREE.Float32BufferAttribute(linePos, 3));
-      const lMesh = new THREE.Mesh(lGeo, new THREE.MeshBasicMaterial({ color: 0xfacc15 }));
-      this.horizonGroup.add(lMesh);
     }
   }
 

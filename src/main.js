@@ -348,4 +348,12 @@ requestAnimationFrame(animate);
 
 if (import.meta.env.DEV) {
   window.__game = { renderer, scene, camera, world, playerCar, trafficSystem, mapBuilder, streetscape, hud, hdriEnv, postFx };
+  // Dev screenshots: ?spawn=x,z,yawDeg&cam=0..2&clean
+  const query = new URLSearchParams(location.search);
+  if (query.get('spawn')) {
+    const [x, z, yawDeg = 0] = query.get('spawn').split(',').map(Number);
+    playerCar.teleportTo(x, 0.9, z, THREE.MathUtils.degToRad(yawDeg));
+  }
+  if (query.get('cam')) playerCar.cameraMode = Number(query.get('cam'));
+  if (query.has('clean')) hud.root.style.display = 'none';
 }

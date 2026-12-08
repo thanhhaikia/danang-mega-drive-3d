@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RealStreetFurniture } from './realStreetFurniture.js';
 import { getPbrMaps, applyWorldSpaceUv } from '../render/realism.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { COLLISION_GROUPS, createNeonSignTexture } from './mergedMapBuilder.js';
@@ -359,6 +360,10 @@ export class VietnamStreetscape {
     this._buildVietnameseShophousesAndQL1AScene();
     this._buildHighwayDirectionSignsAndCrosswalks();
     this._buildAnimatedPedestrians();
+    mapBuilder.onRoadNetwork((net) => {
+      this.furniture = new RealStreetFurniture(this, net);
+      this._adoptSidewalkPaths(net.walkRuns);
+    });
   }
 
   _buildSkyDome() {
@@ -375,36 +380,6 @@ export class VietnamStreetscape {
   }
 
   _buildAvenueMarkingsMediansAndLamps() {
-    const concreteMat = applyWorldSpaceUv(
-      new THREE.MeshStandardMaterial({ ...getPbrMaps('concrete'), color: 0xd4d4d4, roughness: 1.0 }),
-      2.5
-    );
-    const hazardTipMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.6 });
-    const poleMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.72, roughness: 0.32 });
-    const lampBulbMat = new THREE.MeshBasicMaterial({ color: 0xfef3c7 });
-    const dashMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
-    const shrubMat = applyWorldSpaceUv(
-      new THREE.MeshStandardMaterial({ ...getPbrMaps('ground'), color: 0x4f8a3a, roughness: 1.0 }),
-      0.9
-    );
-    const bougainvilleaMat = applyWorldSpaceUv(
-      new THREE.MeshStandardMaterial({ ...getPbrMaps('ground'), color: 0xf0509a, roughness: 1.0 }),
-      0.7
-    );
-
-    const corridors = [
-      { x0: -1420, z0: 50, x1: -385, z1: 9, halfRoadW: 13 },
-      { x0: 455, z0: -21, x1: 1845, z1: -87, halfRoadW: 13 },
-      { x0: 1855, z0: -1550, x1: 2110, z1: 650, halfRoadW: 13 },
-      { x0: -1550, z0: 1850, x1: -250, z1: 1850, halfRoadW: 13, isQL1A: true },
-    ];
-
-    const qlRoad = new THREE.Mesh(new THREE.PlaneGeometry(1380, 27), this.map.roadMat);
-    qlRoad.rotation.x = -Math.PI / 2;
-    qlRoad.position.set(-900, 0.052, 1850);
-    qlRoad.receiveShadow = true;
-    this.group.add(qlRoad);
-
     const grassVergeMat = applyWorldSpaceUv(
       new THREE.MeshStandardMaterial({ ...getPbrMaps('ground'), color: 0xc8d8b0, roughness: 1.0 }),
       5
@@ -429,167 +404,6 @@ export class VietnamStreetscape {
       decal.position.set(px, 0.068, 1855.2);
       this.group.add(decal);
     }
-
-    const medianInstances = [];
-    const poleInstances = [];
-    const dashInstances = [];
-
-    for (const c of corridors) {
-      const dx = c.x1 - c.x0;
-      const dz = c.z1 - c.z0;
-      const len = Math.hypot(dx, dz);
-      const yaw = Math.atan2(-dz, dx);
-      const ux = dx / len;
-      const uz = dz / len;
-      const nx = -uz;
-      const nz = ux;
-
-      for (let d = 18; d < len - 18; d += 14) {
-        if (d % 196 < 20) continue;
-        medianInstances.push({
-          x: c.x0 + ux * d,
-          z: c.z0 + uz * d,
-          yaw,
-          isTip: d % 196 < 34,
-        });
-      }
-
-      for (let d = 28; d < len - 20; d += 42) {
-        poleInstances.push({ x: c.x0 + ux * d, z: c.z0 + uz * d, yaw });
-      }
-
-      for (let d = 10; d < len - 10; d += 14) {
-        for (const laneOff of [-6.2, 6.2]) {
-          dashInstances.push({
-            x: c.x0 + ux * d + nx * laneOff,
-            z: c.z0 + uz * d + nz * laneOff,
-            yaw,
-          });
-        }
-      }
-
-      for (const edgeOff of [-12.2, -1.1, 1.1, 12.2]) {
-        const edgeLine = new THREE.Mesh(new THREE.PlaneGeometry(len, 0.22), dashMat);
-        edgeLine.rotation.order = 'YXZ';
-        edgeLine.rotation.x = -Math.PI / 2;
-        edgeLine.rotation.y = yaw;
-        edgeLine.position.set(
-          (c.x0 + c.x1) * 0.5 + nx * edgeOff,
-          0.066,
-          (c.z0 + c.z1) * 0.5 + nz * edgeOff
-        );
-        this.group.add(edgeLine);
-      }
-    }
-
-    const dummy = new THREE.Object3D();
-
-    if (medianInstances.length > 0) {
-      const jerseyMesh = new THREE.InstancedMesh(
-        new THREE.BoxGeometry(13.4, 0.85, 0.68),
-        concreteMat,
-        medianInstances.length
-      );
-      const shrubMesh = new THREE.InstancedMesh(
-        new THREE.DodecahedronGeometry(0.46, 1),
-        shrubMat,
-        medianInstances.length * 3
-      );
-      const flowerMesh = new THREE.InstancedMesh(
-        new THREE.DodecahedronGeometry(0.28, 0),
-        bougainvilleaMat,
-        medianInstances.length
-      );
-
-      medianInstances.forEach((m, i) => {
-        dummy.position.set(m.x, 0.45, m.z);
-        dummy.rotation.set(0, m.yaw, 0);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        jerseyMesh.setMatrixAt(i, dummy.matrix);
-
-        const cosY = Math.cos(m.yaw);
-        const sinY = -Math.sin(m.yaw);
-        for (let k = -1; k <= 1; k++) {
-          dummy.position.set(m.x + cosY * k * 3.4, 1.06, m.z + sinY * k * 3.4);
-          dummy.scale.set(2.4, 0.85, 0.75);
-          dummy.updateMatrix();
-          shrubMesh.setMatrixAt(i * 3 + (k + 1), dummy.matrix);
-        }
-
-        // Magenta Vietnamese Bougainvillea ("Hoa giấy Đà Nẵng") blooming in median!
-        dummy.position.set(m.x, 1.32, m.z);
-        dummy.scale.set(1.6, 0.85, 0.85);
-        dummy.updateMatrix();
-        flowerMesh.setMatrixAt(i, dummy.matrix);
-
-        if (m.isTip) {
-          const tip = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.88, 0.74), hazardTipMat);
-          tip.position.set(m.x, 0.46, m.z);
-          tip.rotation.y = m.yaw;
-          this.group.add(tip);
-        }
-      });
-      this.group.add(jerseyMesh, shrubMesh, flowerMesh);
-    }
-
-    if (dashInstances.length > 0) {
-      const dashGeo = new THREE.PlaneGeometry(5.5, 0.22);
-      dashGeo.rotateX(-Math.PI / 2);
-      const dashes = new THREE.InstancedMesh(dashGeo, dashMat, dashInstances.length);
-      dashInstances.forEach((d, i) => {
-        dummy.position.set(d.x, 0.066, d.z);
-        dummy.rotation.set(0, d.yaw, 0);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        dashes.setMatrixAt(i, dummy.matrix);
-      });
-      this.group.add(dashes);
-    }
-
-    const poleShafts = new THREE.InstancedMesh(
-      new THREE.CylinderGeometry(0.11, 0.19, 9.6, 8),
-      poleMat,
-      poleInstances.length
-    );
-    const poleArms = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(0.12, 0.12, 5.4),
-      poleMat,
-      poleInstances.length
-    );
-    const poleLampsL = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(0.55, 0.16, 0.28),
-      lampBulbMat,
-      poleInstances.length
-    );
-    const poleLampsR = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(0.55, 0.16, 0.28),
-      lampBulbMat,
-      poleInstances.length
-    );
-
-    poleInstances.forEach((p, i) => {
-      dummy.position.set(p.x, 4.8, p.z);
-      dummy.rotation.set(0, p.yaw, 0);
-      dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix();
-      poleShafts.setMatrixAt(i, dummy.matrix);
-
-      dummy.position.set(p.x, 9.5, p.z);
-      dummy.updateMatrix();
-      poleArms.setMatrixAt(i, dummy.matrix);
-
-      const nx = Math.sin(p.yaw);
-      const nz = Math.cos(p.yaw);
-      dummy.position.set(p.x + nx * 2.6, 9.45, p.z + nz * 2.6);
-      dummy.updateMatrix();
-      poleLampsL.setMatrixAt(i, dummy.matrix);
-
-      dummy.position.set(p.x - nx * 2.6, 9.45, p.z - nz * 2.6);
-      dummy.updateMatrix();
-      poleLampsR.setMatrixAt(i, dummy.matrix);
-    });
-    this.group.add(poleShafts, poleArms, poleLampsL, poleLampsR);
   }
 
   /**
@@ -762,16 +576,6 @@ export class VietnamStreetscape {
     const wireMat = new THREE.LineBasicMaterial({ color: 0x1e293b });
 
     const treeCoords = [];
-    for (let x = -1380; x <= -400; x += 46) {
-      treeCoords.push([x, -12, 1.0], [x, 62, 1.08]);
-    }
-    for (let x = 470; x <= 1820; x += 50) {
-      treeCoords.push([x, -68, 1.05], [x, 12, 0.96]);
-    }
-    for (let z = -1650; z <= 950; z += 56) {
-      if (Math.abs(z + 1188) < 42 || Math.abs(z - 8) < 45) continue;
-      treeCoords.push([-398, z, 1.04]);
-    }
     for (let x = -1500; x <= -280; x += 34) {
       treeCoords.push([x, 1830.5, 1.12], [x + 15, 1869.5, 1.04]);
     }
@@ -908,7 +712,6 @@ export class VietnamStreetscape {
 
     for (const [xStart, xEnd, zLine] of [
       [-1480, -300, 1866.5],
-      [-1360, -440, 32],
     ]) {
       let prevTop = null;
       let idx = 0;
@@ -1360,6 +1163,57 @@ export class VietnamStreetscape {
       .catch(() => {});
   }
 
+  /** Straight stretches of real sidewalk; city pedestrians are pooled onto the ones near the player. */
+  _adoptSidewalkPaths(walkRuns) {
+    this.pedPaths = [];
+    for (const run of walkRuns) {
+      let i = 0;
+      while (i < run.length - 1) {
+        let j = i + 1;
+        while (j + 1 < run.length) {
+          const [ax, az] = run[i];
+          const [bx, bz] = run[j + 1];
+          const len = Math.hypot(bx - ax, bz - az);
+          let straight = len < 150;
+          for (let k = i + 1; straight && k <= j; k++) {
+            const off = Math.abs((run[k][0] - ax) * (bz - az) - (run[k][1] - az) * (bx - ax)) / len;
+            if (off > 0.45) straight = false;
+          }
+          if (!straight) break;
+          j++;
+        }
+        const len = Math.hypot(run[j][0] - run[i][0], run[j][1] - run[i][1]);
+        if (len > 28) this.pedPaths.push({ x0: run[i][0], z0: run[i][1], x1: run[j][0], z1: run[j][1], len });
+        i = j;
+      }
+    }
+    for (const ped of this.pedestrians) {
+      // QL1A walkers keep their verge; everyone else moves to the sidewalks
+      if (ped.z0 < 1500) {
+        ped.pooled = true;
+        ped.parked = true;
+        ped.root.visible = false;
+      }
+    }
+  }
+
+  _relocatePedestrian(ped, nearby) {
+    if (nearby.length === 0) {
+      ped.parked = true;
+      ped.root.visible = false;
+      return;
+    }
+    const path = nearby[Math.floor(Math.random() * nearby.length)];
+    ped.x0 = path.x0;
+    ped.z0 = path.z0;
+    ped.x1 = path.x1;
+    ped.z1 = path.z1;
+    ped.segLen = path.len;
+    ped.t = Math.random();
+    ped.yOffset = 0.16;
+    ped.parked = false;
+  }
+
   update(dt, elapsed, atmosphere, playerPos = null) {
     if (this.skyDome) {
       this.skyDome.visible = atmosphere === 'day' && !this.hasHdriSky;
@@ -1414,12 +1268,31 @@ export class VietnamStreetscape {
 
     if (playerPos) {
       for (const cell of this.treeCells) {
-        cell.visible = Math.hypot(cell.userData.cx - playerPos.x, cell.userData.cz - playerPos.z) < 750;
+        cell.visible = Math.hypot(cell.userData.cx - playerPos.x, cell.userData.cz - playerPos.z) < (cell.userData.range || 750);
       }
     }
 
     // Update 3D Rigged GLB Pedestrians strolling along sidewalks & QL1A verges
+    const nowMs = performance.now();
+    const repool = playerPos && this.pedPaths?.length && nowMs - (this._lastPedPool || 0) > 1500;
+    let nearbyPaths = null;
+    if (repool) {
+      this._lastPedPool = nowMs;
+      nearbyPaths = this.pedPaths.filter((path) => {
+        const d = Math.hypot((path.x0 + path.x1) * 0.5 - playerPos.x, (path.z0 + path.z1) * 0.5 - playerPos.z);
+        return d > 20 && d < 130;
+      });
+    }
     for (const ped of this.pedestrians) {
+      if (ped.pooled) {
+        if (repool) {
+          const far =
+            ped.parked ||
+            Math.hypot(ped.root.position.x - playerPos.x, ped.root.position.z - playerPos.z) > 190;
+          if (far) this._relocatePedestrian(ped, nearbyPaths);
+        }
+        if (ped.parked) continue;
+      }
       ped.t += (ped.dir * ped.speed * dt) / ped.segLen;
       if (ped.t > 1) {
         ped.t = 1;
@@ -1443,7 +1316,7 @@ export class VietnamStreetscape {
       const yaw = Math.atan2(-dz, dx);
       const groundY = this.map.getElevationAt(px, pz);
 
-      ped.root.position.set(px, groundY, pz);
+      ped.root.position.set(px, groundY + (ped.yOffset || 0), pz);
       ped.root.rotation.y = yaw;
 
       if (ped.mixer) {
