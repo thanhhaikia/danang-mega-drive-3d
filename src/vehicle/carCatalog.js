@@ -541,6 +541,10 @@ export function optimizeCarHolder(built, cacheKey, lodBudget = null) {
   return { ...built, holder: out };
 }
 
+const FOREIGN_PLATE = /(^|[^a-z])plates?([^a-z]|$)|licen[sc]e|manufacturerplate|platebolts/i;
+const LAMP_GLASS = /light|lamp|head|tail|brake|projector|(^|[_ ])red|(^|[_ ])[lrd]_glass|emis/i;
+const CABIN_TRIM = /seat|interior|leather|alcntr|alcantara|fabric|carpet|dash|_int\d*(_|$)/i;
+
 /** True when the mesh lies wholly inside the passenger cell of a car whose bounds are `shell` (+X forward). */
 function isInsideCabin(mesh, shell, box) {
   box.setFromObject(mesh);
@@ -648,16 +652,72 @@ export function buildNormalizedCarInstance(gltf, spec) {
   const paintMaterials = [];
   const finalSize = carBox.getSize(new THREE.Vector3());
 
+  const glassOpacity = spec.glassOpacity ?? 0.64;
+  const restyled = new Map();
+  let trimOnly = null;
+  // Materials that mostly cover seats/interior trim are darkened wherever they appear (door cards, dashboard)
+  const trimTris = new Map();
+  normalizedHolder.updateMatrixWorld(true);
+  const shellBox = new THREE.Box3().setFromObject(normalizedHolder);
+  const probeBox = new THREE.Box3();
+  const cabinMeshes = new Set();
+  rootClone.traverse((child) => {
+    if (!child.isMesh || Array.isArray(child.material) || !child.material) return;
+    const m = child.material;
+    const tris = (child.geometry.index ? child.geometry.index.count : child.geometry.attributes.position.count) / 3;
+    const t = trimTris.get(m) || trimTris.set(m, [0, 0]).get(m);
+    t[0] += tris;
+    const inCabin = !m.transparent && !(m.transmission > 0) && isInsideCabin(child, shellBox, probeBox);
+    if (inCabin) cabinMeshes.add(child);
+    if (inCabin || CABIN_TRIM.test(child.name) || CABIN_TRIM.test(m.name || '')) t[1] += tris;
+  });
+  const cabinMaterials = new Set([...trimTris].filter(([, t]) => t[1] > t[0] * 0.5).map(([m]) => m));
   rootClone.traverse((child) => {
     if (!child.isMesh) return;
     child.castShadow = true;
     child.receiveShadow = true;
 
     const mats = Array.isArray(child.material) ? child.material : [child.material];
+    // Number plates modelled on the source car (Texas, Philippine, dealer plates) make way for ours
+    if (FOREIGN_PLATE.test(child.name) || mats.some((m) => m && FOREIGN_PLATE.test(m.name || ''))) {
+      child.visible = false;
+      return;
+    }
     const clonedMats = mats.map((m) => {
       if (!m) return m;
       const matName = (m.name || '').toLowerCase();
       const meshName = (child.name || '').toLowerCase();
+      const seeThrough = (m.transparent && m.opacity < 0.9) || m.transmission > 0;
+      if (seeThrough && !LAMP_GLASS.test(matName) && !LAMP_GLASS.test(meshName)) {
+        // Smoked window glass: hides most of the cabin and costs no transmission pass
+        if (!restyled.has(m)) {
+          const tint = new THREE.MeshStandardMaterial({
+            color: 0x0a0d12,
+            roughness: 0.08,
+            metalness: 0.6,
+            transparent: true,
+            opacity: glassOpacity,
+            depthWrite: false,
+          });
+          tint.name = m.name;
+          restyled.set(m, tint);
+        }
+        return restyled.get(m);
+      }
+      const trimNamed = cabinMeshes.has(child) || CABIN_TRIM.test(matName) || CABIN_TRIM.test(meshName);
+      if (trimNamed || cabinMaterials.has(m)) {
+        // Cream and red leather read as glowing blobs through the glass: charcoal instead.
+        // A material mostly used on other parts (chrome, wheels) is only darkened on the trim itself
+        const shared = cabinMaterials.has(m) ? restyled : (trimOnly ??= new Map());
+        if (!shared.has(m)) {
+          const dark = m.clone();
+          const lum = dark.color.r * 0.3 + dark.color.g * 0.59 + dark.color.b * 0.11;
+          if (lum > 0.035) dark.color.multiplyScalar(0.035 / lum);
+          if (dark.emissive) dark.emissive.setScalar(0);
+          shared.set(m, dark);
+        }
+        return shared.get(m);
+      }
       const isPaint =
         spec.paintMatchers.some((pm) => matName.includes(pm)) ||
         (spec.id === 'ferrari' && meshName === 'body');

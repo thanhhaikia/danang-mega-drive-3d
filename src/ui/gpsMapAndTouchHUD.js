@@ -25,7 +25,8 @@ export class GpsMapAndTouchHUD {
 
     const isTouchCapable =
       'ontouchstart' in window || navigator.maxTouchPoints > 0 || window.innerWidth < 860;
-    this.touchVisible = isTouchCapable;
+    // A narrow desktop window is not a touch screen: the on-screen pad stays hidden until asked for
+    this.touchVisible = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
     this.qualityProfile = isTouchCapable ? 'mobile' : 'high';
     this.atmosphere = 'day';
     this.muted = false;

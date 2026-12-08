@@ -1,3 +1,4 @@
+import { attachVietnamPlates, createDriverSilhouette, seatDriver, vietnamPlateNumber } from '../vehicle/carOccupants.js';
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import {
@@ -366,8 +367,17 @@ export function attachRaycastClampedCsgtKit(
   unitIndex = 0,
   hasBuiltInLightbar = false
 ) {
+  // Measure in the cruiser's own frame: the pool may already have moved it into the world
+  const savedPos = parentGroup.position.clone();
+  const savedQuat = parentGroup.quaternion.clone();
+  parentGroup.position.set(0, 0, 0);
+  parentGroup.quaternion.identity();
   parentGroup.updateMatrixWorld(true);
-  carHolder.updateMatrixWorld(true);
+  const restorePose = () => {
+    parentGroup.position.copy(savedPos);
+    parentGroup.quaternion.copy(savedQuat);
+    parentGroup.updateMatrixWorld(true);
+  };
   const box = new THREE.Box3().setFromObject(carHolder);
   const size = box.getSize(new THREE.Vector3());
   const center = box.getCenter(new THREE.Vector3());
@@ -469,6 +479,7 @@ export function attachRaycastClampedCsgtKit(
   }
 
   parentGroup.add(kitGroup);
+  restorePose();
   return { kitGroup, lightRefs };
 }
 
@@ -533,6 +544,7 @@ function getSharedCarGeometries() {
 }
 
 const NEAR_LOD_M = 30;
+const AI_GLASS_OPACITY = 0.85;
 
 /** AI car level of detail: the full model within 30 m, a single flat-coloured mesh beyond. */
 export function setCarLod(group, dist) {
@@ -796,10 +808,11 @@ export function createVehicleMesh(kind, colorHex, index = 0) {
     loadCarModelForSpec(patrolSpec)
       .then(({ gltf, spec: modelSpec }) => {
         const built = optimizeCarHolder(
-          buildNormalizedCarInstance(gltf, { ...modelSpec, defaultColor: 0xf8fafc, groundOffsetY: 0.02 }),
+          buildNormalizedCarInstance(gltf, { ...modelSpec, defaultColor: 0xf8fafc, groundOffsetY: 0.02, glassOpacity: AI_GLASS_OPACITY }),
           `${patrolSpec.id}|police`,
           AI_CAR_LOD
         );
+        seatDriver(built.holder.userData.nearGroup, createDriverSilhouette(), patrolSpec);
         group.add(built.holder);
         group.remove(fallbackCarHolder);
         group.userData.lod = { ...built.holder.userData, near: null };
@@ -824,8 +837,15 @@ export function createVehicleMesh(kind, colorHex, index = 0) {
   if (chosenBrand) {
     loadCarModelForSpec(chosenBrand)
       .then(({ gltf, spec: modelSpec }) => {
-        const aiCarSpec = { ...modelSpec, defaultColor: colorHex, groundOffsetY: 0.02 };
+        const aiCarSpec = { ...modelSpec, defaultColor: colorHex, groundOffsetY: 0.02, glassOpacity: AI_GLASS_OPACITY };
         const built = optimizeCarHolder(buildNormalizedCarInstance(gltf, aiCarSpec), `${chosenBrand.id}|ai`, AI_CAR_LOD);
+        // Close-range extras: a driver outline behind the dark glass and Đà Nẵng plates
+        const near = built.holder.userData.nearGroup;
+        seatDriver(near, createDriverSilhouette(), chosenBrand);
+        attachVietnamPlates(near, vietnamPlateNumber(index + 1), {
+          height: (chosenBrand.plateY ?? -0.15) - chosenBrand.groundOffsetY,
+          scale: chosenBrand.plateScale ?? 1,
+        });
         group.add(built.holder);
         group.remove(fallbackCarHolder);
         group.userData.lod = { ...built.holder.userData, near: null };

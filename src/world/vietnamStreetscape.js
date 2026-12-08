@@ -1239,7 +1239,7 @@ export class VietnamStreetscape {
           j++;
         }
         const len = Math.hypot(run[j][0] - run[i][0], run[j][1] - run[i][1]);
-        if (len > 28) this.pedPaths.push({ x0: run[i][0], z0: run[i][1], x1: run[j][0], z1: run[j][1], len });
+        if (len > 28) this.pedPaths.push({ x0: run[i][0], z0: run[i][1], x1: run[j][0], z1: run[j][1], len , laneHalf: run.laneHalf ?? 0.38 });
         i = j;
       }
     }
@@ -1276,6 +1276,7 @@ export class VietnamStreetscape {
       ped.x1 = path.x1;
       ped.z1 = path.z1;
       ped.segLen = path.len;
+      ped.laneHalf = path.laneHalf;
       ped.t = t;
       ped.yOffset = 0.16;
       ped.parked = false;
@@ -1425,7 +1426,7 @@ export class VietnamStreetscape {
       }
 
       // Walkers keep right, so the two directions on one sidewalk pass side by side
-      const lane = ped.pooled ? (0.38 * ped.dir) / ped.segLen : 0;
+      const lane = ped.pooled ? ((ped.laneHalf ?? 0.38) * ped.dir) / ped.segLen : 0;
       const px = ped.x0 + (ped.x1 - ped.x0) * ped.t - (ped.z1 - ped.z0) * lane;
       const pz = ped.z0 + (ped.z1 - ped.z0) * ped.t + (ped.x1 - ped.x0) * lane;
 

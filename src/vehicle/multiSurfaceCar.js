@@ -1,3 +1,4 @@
+import { attachVietnamPlates, createDriverBust, driverClassFor, DRIVER_OFFSETS, seatDriver, steerDriver } from './carOccupants.js';
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { COLLISION_GROUPS, REGIONS } from '../world/mergedMapBuilder.js';
@@ -11,7 +12,6 @@ import {
   hasLineupModel,
 } from './carCatalog.js';
 import {
-  createCarDriverFigure,
   createVietnameseScooterMesh,
 } from './vietnamScooters.js';
 import { attachRaycastClampedCsgtKit, createVehicleMesh } from '../ai/trafficAndPolice.js';
@@ -361,6 +361,7 @@ export class MultiSurfaceCar {
         if (this.activeModelHolder) {
           this.chassisGroup.remove(this.activeModelHolder);
           this.activeModelHolder = null;
+          this.driver = null;
         }
 
         // One mesh per material: a Sketchfab car is 200+ sub-meshes, each its own draw call
@@ -377,12 +378,23 @@ export class MultiSurfaceCar {
           this.playerPoliceStrobe = { redLensMat, blueLensMat };
         }
 
-        // Visible 3D driver seated inside open-top convertible!
-        if (spec.id === 'ferrari') {
-          const driver = createCarDriverFigure(0x111827);
-          driver.position.set(-0.08, -0.14, -0.34);
-          this.activeModelHolder.add(driver);
+        // Our own plates sit on the real bumper surface, front and rear
+        if (this.plateMesh) this.plateMesh.visible = false;
+        if (!spec.isPoliceCruiser) {
+          const truck = driverClassFor(spec, built.dimensions) === 'truck';
+          attachVietnamPlates(this.activeModelHolder, spec.plate, {
+            height: (spec.plateY ?? (spec.id === 'mercedes' ? -0.18 : -0.15)) - modelSpec.groundOffsetY,
+            frontHeight: truck ? 0.62 : null,
+            scale: spec.plateScale ?? 1,
+          });
         }
+
+        // Driver on the left seat, hands on the wheel
+        this.driver = seatDriver(
+          this.activeModelHolder,
+          createDriverBust(DRIVER_OFFSETS[driverClassFor(spec, built.dimensions)].recline),
+          spec
+        );
 
         this.chassisGroup.add(this.activeModelHolder);
         this.fallbackGroup.visible = false;
@@ -550,6 +562,7 @@ export class MultiSurfaceCar {
     const maxSteer = 0.56 - speedFactor * 0.3;
     this.steerAngle += (input.steer * maxSteer - this.steerAngle) * Math.min(1, dt * 11);
     this.vehicle.setSteeringValue(this.steerAngle, 0);
+    steerDriver(this.driver, this.steerAngle);
     this.vehicle.setSteeringValue(this.steerAngle, 1);
 
     this.nitroActive = input.nitro && this.nitro > 2 && input.throttle >= 0;

@@ -35,7 +35,7 @@ export class QaOverlay {
     const el = document.createElement('pre');
     el.id = 'qa-overlay';
     el.style.cssText =
-      'position:fixed;left:8px;top:8px;z-index:9999;margin:0;padding:8px 10px;display:none;' +
+      'position:fixed;left:8px;top:130px;z-index:9999;margin:0;padding:8px 10px;display:none;' +
       'font:12px/1.35 ui-monospace,Menlo,Consolas,monospace;color:#d1fae5;background:rgba(2,6,23,.82);' +
       'border:1px solid #10b981;border-radius:6px;pointer-events:none;white-space:pre;user-select:text';
     document.body.appendChild(el);

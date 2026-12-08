@@ -403,8 +403,16 @@ export class RealRoadNetwork {
     let runStart = 0;
     const flush = () => {
       if (run.length >= 2 && st[run[run.length - 1]].s - st[run[0]].s > 24) {
-        const o = side * (halfW + Math.max(1.05, sw * 0.62));
-        this.walkRuns.push(run.map((k) => [st[k].x + st[k].nx * o, st[k].z + st[k].nz * o]));
+        // Walking line in the open middle: >= 0.8 m past the tree planters, >= 1 m off the house fronts
+        const planterEdge = road.rank >= 2 ? 0.62 + 0.525 : 0.45 + 0.36;
+        const wall = sw + 0.5;
+        const lo = planterEdge + 0.8;
+        const hi = wall - 1.0;
+        const centre = lo <= hi ? (lo + hi) * 0.5 : (planterEdge + wall) * 0.5;
+        const o = side * (halfW + centre);
+        const line = run.map((k) => [st[k].x + st[k].nx * o, st[k].z + st[k].nz * o]);
+        line.laneHalf = Math.min(0.38, Math.max(0, (hi - lo) * 0.5));
+        this.walkRuns.push(line);
       }
       if (run.length >= 2 && !road.isLink) {
         const o = side * (halfW + sw);
