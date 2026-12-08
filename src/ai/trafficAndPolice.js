@@ -1291,8 +1291,19 @@ export class TrafficAndPoliceSystem {
       const loop = this.routes?.[loopIdx]?.[dir] ?? TRAFFIC_LOOPS[loopIdx];
       for (let i = 0; i < loop.length; i++) {
         if (playerPos) {
-          const d = Math.hypot(loop[i][0] - playerPos.x, loop[i][1] - playerPos.z);
-          if (d < 68 || d > maxDist + 35) continue;
+          // Legs can be over a kilometre long (QL1A), so range is judged on the leg, not its ends
+          const a = loop[i];
+          const b = loop[(i + dir + loop.length) % loop.length];
+          const dx = b[0] - a[0];
+          const dz = b[1] - a[1];
+          const along = ((playerPos.x - a[0]) * dx + (playerPos.z - a[1]) * dz) / (dx * dx + dz * dz || 1);
+          const c = Math.min(1, Math.max(0, along));
+          const nearest = Math.hypot(a[0] + dx * c - playerPos.x, a[1] + dz * c - playerPos.z);
+          const farthest = Math.max(
+            Math.hypot(a[0] - playerPos.x, a[1] - playerPos.z),
+            Math.hypot(b[0] - playerPos.x, b[1] - playerPos.z)
+          );
+          if (nearest > maxDist || farthest < 68) continue;
         }
         candidates.push([loopIdx, dir, i]);
       }
@@ -1308,13 +1319,17 @@ export class TrafficAndPoliceSystem {
       const segLen = Math.hypot(segDx, segDz) || 1;
       const probe = { kind: u.kind, loopIdx, laneOffset: loopIdx === 6 ? (u.kind === 'moto' ? 2.4 : -1.1) : u.kind === 'moto' ? 5.0 : 2.5 };
       const laneOff = this._laneOffset(probe, p1);
-      const t = 0.15 + Math.random() * 0.7;
-      const sx = p0[0] + segDx * t + (-segDz / segLen) * laneOff;
-      const sz = p0[1] + segDz * t + (segDx / segLen) * laneOff;
-      if (playerPos) {
-        const dPlayer = Math.hypot(sx - playerPos.x, sz - playerPos.z);
-        if (dPlayer < 68 || dPlayer > maxDist) continue;
+      let sx = 0;
+      let sz = 0;
+      let inRange = false;
+      for (let pick = 0; pick < 12 && !inRange; pick++) {
+        const t = 0.15 + Math.random() * 0.7;
+        sx = p0[0] + segDx * t + (-segDz / segLen) * laneOff;
+        sz = p0[1] + segDz * t + (segDx / segLen) * laneOff;
+        const dPlayer = playerPos ? Math.hypot(sx - playerPos.x, sz - playerPos.z) : 100;
+        inRange = dPlayer >= 68 && dPlayer <= maxDist;
       }
+      if (!inRange) continue;
       const reach = u.kind === 'moto' ? 1.1 : u.kind === 'car' ? 2.3 : 3.8;
       const occupied =
         this._blocked(sx, sz, reach) ||
