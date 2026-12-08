@@ -88,7 +88,7 @@ export class GpsMapAndTouchHUD {
         transition: background 0.15s, border-color 0.15s;
       }
       .hud-btn:hover { background: rgba(30, 41, 59, 0.96); border-color: #38bdf8; }
-      .hud-btn.active { background: rgba(14, 165, 233, 0.32); border-color: #38bdf8; color: #7dd3fc; }
+      .hud-btn.active { background: rgba(14, 165, 233, 0.32); border-color: #38bdf8; color: #cffafe; }
       .hud-btn.accent-car {
         background: rgba(234, 179, 8, 0.24);
         border-color: #facc15;
@@ -142,7 +142,7 @@ export class GpsMapAndTouchHUD {
         font-size: 10px;
         font-weight: 700;
         background: rgba(56, 189, 248, 0.18);
-        color: #7dd3fc;
+        color: #cffafe;
       }
       .status-pill.open {
         background: rgba(245, 158, 11, 0.26);
@@ -178,7 +178,7 @@ export class GpsMapAndTouchHUD {
         background: rgba(6, 11, 22, 0.78);
         padding: 1px 5px;
         border-radius: 4px;
-        color: #7dd3fc;
+        color: #cffafe;
         pointer-events: none;
       }
 
@@ -205,7 +205,7 @@ export class GpsMapAndTouchHUD {
       .speed-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
       .speed-num { font-size: 36px; font-weight: 900; font-variant-numeric: tabular-nums; line-height: 1; color: #f8fafc; }
       .speed-unit { font-size: 12px; color: #94a3b8; font-weight: 700; }
-      .gear-badge { font-size: 15px; font-weight: 800; color: #38bdf8; padding: 2px 7px; border-radius: 6px; background: rgba(56, 189, 248, 0.14); }
+      .gear-badge { font-size: 15px; font-weight: 800; color: #67e8f9; padding: 2px 7px; border-radius: 6px; background: rgba(8, 47, 73, 0.85); text-shadow: 0 1px 2px #000; }
       .bar-label { display: flex; justify-content: space-between; font-size: 10px; font-weight: 700; color: #cbd5e1; margin-top: 7px; }
       .bar-track { width: 100%; height: 7px; border-radius: 999px; background: rgba(15, 23, 42, 0.9); overflow: hidden; margin-top: 3px; }
       .bar-fill-nitro { height: 100%; background: linear-gradient(90deg, #0ea5e9, #22d3ee, #fde047); transition: width 0.06s linear; }
@@ -286,7 +286,7 @@ export class GpsMapAndTouchHUD {
       .region-actions { display: flex; gap: 6px; }
       .btn-gps-go {
         flex: 1; background: rgba(14, 165, 233, 0.22); border: 1px solid #38bdf8;
-        color: #7dd3fc; border-radius: 7px; padding: 5px 8px; font-size: 11px; font-weight: 700; cursor: pointer;
+        color: #cffafe; border-radius: 7px; padding: 5px 8px; font-size: 11px; font-weight: 700; cursor: pointer;
       }
       .btn-tp-go {
         flex: 1; background: rgba(16, 185, 129, 0.22); border: 1px solid #34d399;
@@ -325,7 +325,7 @@ export class GpsMapAndTouchHUD {
       }
       .car-card:hover { border-color: #38bdf8; transform: translateY(-2px); }
       .car-card.selected { border: 2px solid #facc15; background: rgba(30, 41, 59, 0.95); }
-      .car-brand-tag { font-size: 10px; font-weight: 800; color: #38bdf8; letter-spacing: 0.6px; }
+      .car-brand-tag { font-size: 10px; font-weight: 800; color: #67e8f9; letter-spacing: 0.6px; }
       .car-name-title { font-size: 15px; font-weight: 800; color: #f8fafc; margin-top: 2px; }
       .car-filter-bar { display: flex; flex-wrap: wrap; gap: 6px; }
       .car-specs-row { display: flex; justify-content: space-between; font-size: 11px; color: #fcd34d; font-weight: 700; }
@@ -412,7 +412,7 @@ export class GpsMapAndTouchHUD {
         </div>
 
         <div id="help-card" class="hud-panel help-card hud-interactive">
-          <div style="font-weight:800; color:#38bdf8; margin-bottom:4px;">ĐÀ NẴNG – QL1A 3D STREET VIEW & XE THỰC TẾ</div>
+          <div style="font-weight:800; color: #67e8f9; margin-bottom:4px;">ĐÀ NẴNG – QL1A 3D STREET VIEW & XE THỰC TẾ</div>
           <div><kbd>V</kbd> Chọn xe: <b>BMW, Mazda, Kia, Peugeot, VinFast VF, xe máy, xe tải</b></div>
           <div><kbd>M</kbd> Bản đồ Google Vệ Tinh & Dịch chuyển (có <b>8. QL1A Núi Thành</b>)</div>
           <div><kbd>W A S D</kbd> Lái · <kbd>Space</kbd> Drift · <kbd>Shift</kbd> Nitro · <kbd>P</kbd> Màu sơn</div>
@@ -462,7 +462,7 @@ export class GpsMapAndTouchHUD {
           <div class="gps-sidebar">
             <div class="gps-header">
               <div>
-                <div style="font-size:15px; font-weight:800; color:#38bdf8;">BẢN ĐỒ VỆ TINH ĐÀ NẴNG (OSM + AERIAL GIS)</div>
+                <div style="font-size:15px; font-weight:800; color: #67e8f9;">BẢN ĐỒ VỆ TINH ĐÀ NẴNG (OSM + AERIAL GIS)</div>
                 <div style="font-size:11px; color:#94a3b8;">6.098 tòa nhà thực tế & 1.063 tuyến đường đúng tọa độ GPS</div>
               </div>
               <div style="display:flex; gap:6px;">

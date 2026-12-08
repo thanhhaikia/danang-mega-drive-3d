@@ -18,6 +18,11 @@ import {
   loadCarGltf,
   loadCarModelForSpec,
 } from '../vehicle/carCatalog.js';
+import { TrafficRoutes } from './trafficRoutes.js';
+
+const AI_SOLID_RADIUS = 70; // AI vehicles collide with houses/trees/poles this close to the player
+const STUCK_SPEED = 1.5 / 3.6;
+const STUCK_TIME = 4.5;
 
 // Real Đà Nẵng GPS traffic loops + QL1A Núi Thành two-way highway corridor
 const TRAFFIC_LOOPS = [
@@ -974,6 +979,9 @@ export class TrafficAndPoliceSystem {
     this.recycleCursor = 0;
     this.recycleTimer = 0;
 
+    this.routes = null; // per loop: { 1: forward route, -1: reverse route } along real streets
+    this.stats = { frontBrakes: 0, avoidSteers: 0, stuckReversals: 0, stuckRespawns: 0, spawnRejected: 0, routedLoops: 0 };
+
     this.onWantedChanged = null;
     this.onEventBanner = null;
 
@@ -1105,8 +1113,12 @@ export class TrafficAndPoliceSystem {
       };
       body.addEventListener('collide', (e) => {
         const rel = Math.abs(e.contact.getImpactVelocityAlongNormal());
-        if (rel > 5.0 && e.body && e.body.mass >= 1250) {
-          unit.knockedTimer = 1.8;
+        // While knocked the unit is a free rigid body. Without this the scripted velocity keeps
+        // ramming the other car like an immovable object and flips it.
+        if (e.body === this.playerBody) this.playerBumpTimer = 0.6;
+        if (e.body && (e.body === this.playerBody || e.body.mass >= 1250)) {
+          if (rel > 5.0) unit.knockedTimer = 1.8;
+          else if (rel > 0.8) unit.knockedTimer = Math.max(unit.knockedTimer, 0.6);
         }
       });
       this.trafficPool.push(unit);
@@ -1167,8 +1179,12 @@ export class TrafficAndPoliceSystem {
 
       body.addEventListener('collide', (e) => {
         const rel = Math.abs(e.contact.getImpactVelocityAlongNormal());
-        if (rel > 7.5 && e.body && e.body.mass >= 1250) {
-          pUnit.knockedTimer = 0.7;
+        if (e.body === this.playerBody) this.playerBumpTimer = 0.6;
+        if (e.body && (e.body === this.playerBody || e.body.mass >= 1250)) {
+          // Same as traffic: a cruiser that touches the player becomes a free rigid body for a
+          // moment, so a PIT shoves the car instead of launching it
+          if (rel > 7.5) pUnit.knockedTimer = 0.7;
+          else if (rel > 0.8) pUnit.knockedTimer = Math.max(pUnit.knockedTimer, 0.4);
         }
       });
       this.policePool.push(pUnit);
@@ -1197,6 +1213,202 @@ export class TrafficAndPoliceSystem {
       this.world.addBody(b);
       this.roadblockBodies.push({ mesh: m, body: b });
     }
+  }
+
+  /** Waypoints the unit follows: the street-following route when there is one, else the raw loop. */
+  _loop(unit) {
+    return this.routes?.[unit.loopIdx]?.[unit.kind === 'police' ? 1 : unit.dir] ?? TRAFFIC_LOOPS[unit.loopIdx];
+  }
+
+  /** Metres to the right of the route centre line this unit drives at. */
+  _laneOffset(unit, wp) {
+    if (wp.length < 3) return unit.laneOffset ?? (unit.loopIdx === 6 ? -1.2 : 2.4);
+    const halfW = wp[2];
+    const moto = unit.kind === 'moto';
+    if (wp[3]) return moto ? halfW * 0.55 : -halfW * 0.15; // one-way carriageway
+    return moto ? Math.max(1.2, Math.min(halfW - 0.9, 5.0)) : Math.max(1.0, Math.min(halfW * 0.5, 2.6));
+  }
+
+  _blocked(x, z, r) {
+    return Boolean(this.map.streetColliders?.wallHit(x, z, r));
+  }
+
+  /** Builds street-following routes once the road network and its colliders exist. */
+  _adoptRoutes() {
+    const col = this.map.streetColliders;
+    const planner = new TrafficRoutes(
+      this.map.roadNetwork,
+      (x, z) => col.wallHit(x, z, 1.3) || this.map.getSurfaceType(x, z) !== 'UrbanHighwayAsphalt'
+    );
+    this.routes = TRAFFIC_LOOPS.map((loop, idx) => {
+      // Sơn Trà pass and the QL1A corridor already follow their own road
+      if (idx === 4 || idx === 6) return null;
+      this.stats.routedLoops++;
+      // The reverse route is stored back to front, so stepping the index by -1 drives it forwards
+      return { 1: planner.route(loop), [-1]: planner.route([...loop].reverse()).reverse() };
+    });
+    this.stats.blockedLegs = planner.blockedLegs;
+    // Waypoint scan: metres of route centre line inside a house/tree/pole footprint, before and after
+    const blockedMetres = (pts) => {
+      let hit = 0;
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[i];
+        const b = pts[(i + 1) % pts.length];
+        const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        for (let d = 0; d < len; d += 2) {
+          if (col.wallHit(a[0] + ((b[0] - a[0]) * d) / len, a[1] + ((b[1] - a[1]) * d) / len, 1.0)) hit += 2;
+        }
+      }
+      return hit;
+    };
+    this.stats.waypointScan = { rawBlockedM: 0, routedBlockedM: 0 };
+    TRAFFIC_LOOPS.forEach((loop, idx) => {
+      this.stats.waypointScan.rawBlockedM += blockedMetres(loop);
+      const routed = this.routes[idx];
+      this.stats.waypointScan.routedBlockedM += routed
+        ? (blockedMetres(routed[1]) + blockedMetres(routed[-1])) / 2
+        : blockedMetres(loop);
+    });
+    for (const u of this.trafficPool) {
+      if (u.active && !this._respawn(u, null)) this._parkUnit(u, false);
+    }
+    for (const p of this.policePool) {
+      p.prevWpIdx = 0;
+      p.wpIdx = 1;
+    }
+  }
+
+  /**
+   * Puts a traffic unit on a free stretch of its route: clear of houses, trees, poles and other
+   * vehicles, and (when `playerPos` is given) 68 m to `maxDist` from the player. False if no spot is free.
+   */
+  _respawn(u, playerPos, maxDist = 265) {
+    const inQL1A = playerPos ? playerPos.z > 1450 : u.loopIdx === 6;
+    const loops = playerPos ? (inQL1A ? [6] : [0, 1, 2, 3, 5]) : [u.loopIdx];
+    const candidates = [];
+    for (const loopIdx of loops) {
+      const dir = loopIdx === 6 ? 1 : u.id % 2 === 0 ? 1 : -1;
+      const loop = this.routes?.[loopIdx]?.[dir] ?? TRAFFIC_LOOPS[loopIdx];
+      for (let i = 0; i < loop.length; i++) {
+        if (playerPos) {
+          // Legs can be over a kilometre long (QL1A), so range is judged on the leg, not its ends
+          const a = loop[i];
+          const b = loop[(i + dir + loop.length) % loop.length];
+          const dx = b[0] - a[0];
+          const dz = b[1] - a[1];
+          const along = ((playerPos.x - a[0]) * dx + (playerPos.z - a[1]) * dz) / (dx * dx + dz * dz || 1);
+          const c = Math.min(1, Math.max(0, along));
+          const nearest = Math.hypot(a[0] + dx * c - playerPos.x, a[1] + dz * c - playerPos.z);
+          const farthest = Math.max(
+            Math.hypot(a[0] - playerPos.x, a[1] - playerPos.z),
+            Math.hypot(b[0] - playerPos.x, b[1] - playerPos.z)
+          );
+          if (nearest > maxDist || farthest < 68) continue;
+        }
+        candidates.push([loopIdx, dir, i]);
+      }
+    }
+    for (let attempt = 0; attempt < 10 && candidates.length; attempt++) {
+      const [loopIdx, dir, prevWpIdx] = candidates.splice(Math.floor(Math.random() * candidates.length), 1)[0];
+      const loop = this.routes?.[loopIdx]?.[dir] ?? TRAFFIC_LOOPS[loopIdx];
+      const wpIdx = (prevWpIdx + dir + loop.length) % loop.length;
+      const p0 = loop[prevWpIdx];
+      const p1 = loop[wpIdx];
+      const segDx = p1[0] - p0[0];
+      const segDz = p1[1] - p0[1];
+      const segLen = Math.hypot(segDx, segDz) || 1;
+      const probe = { kind: u.kind, loopIdx, laneOffset: loopIdx === 6 ? (u.kind === 'moto' ? 2.4 : -1.1) : u.kind === 'moto' ? 5.0 : 2.5 };
+      const laneOff = this._laneOffset(probe, p1);
+      let sx = 0;
+      let sz = 0;
+      let inRange = false;
+      for (let pick = 0; pick < 12 && !inRange; pick++) {
+        const t = 0.15 + Math.random() * 0.7;
+        sx = p0[0] + segDx * t + (-segDz / segLen) * laneOff;
+        sz = p0[1] + segDz * t + (segDx / segLen) * laneOff;
+        const dPlayer = playerPos ? Math.hypot(sx - playerPos.x, sz - playerPos.z) : 100;
+        inRange = dPlayer >= 68 && dPlayer <= maxDist;
+      }
+      if (!inRange) continue;
+      const reach = u.kind === 'moto' ? 1.1 : u.kind === 'car' ? 2.3 : 3.8;
+      const occupied =
+        this._blocked(sx, sz, reach) ||
+        this.trafficPool.some(
+          (other) =>
+            other !== u &&
+            other.active &&
+            Math.hypot(other.body.position.x - sx, other.body.position.z - sz) < 14
+        ) ||
+        this.policePool.some(
+          (other) => other.active && Math.hypot(other.body.position.x - sx, other.body.position.z - sz) < 14
+        );
+      if (occupied) {
+        this.stats.spawnRejected++;
+        continue;
+      }
+
+      u.loopIdx = loopIdx;
+      u.dir = dir;
+      u.prevWpIdx = prevWpIdx;
+      u.wpIdx = wpIdx;
+      u.laneOffset = probe.laneOffset;
+      u.yaw = Math.atan2(-segDz, segDx);
+      u.currentSpeed = u.baseSpeed * 0.85;
+      u.stuckTimer = 0;
+      u.reverseTimer = 0;
+      u.stuckCount = 0;
+      u.knockedTimer = 0;
+      const sy = this.map.getElevationAt(sx, sz) + 0.06;
+      u.body.position.set(sx, sy, sz);
+      u.body.velocity.set(0, 0, 0);
+      u.body.angularVelocity.set(0, 0, 0);
+      const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, u.yaw, 0));
+      u.body.quaternion.set(q.x, q.y, q.z, q.w);
+      u.mesh.position.copy(u.body.position);
+      u.mesh.quaternion.copy(u.body.quaternion);
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * What the unit sees ahead: 'clear', 'follow' (another vehicle in its lane), or a steering
+   * correction in radians around a house/tree/pole; 'wall' when both sides are shut.
+   */
+  _lookAhead(u, playerPos) {
+    const pos = u.body.position;
+    const fx = Math.cos(u.yaw);
+    const fz = -Math.sin(u.yaw);
+    const width = u.kind === 'moto' ? 0.6 : u.kind === 'car' ? 1.25 : 1.6;
+    const nose = u.kind === 'moto' ? 1.0 : u.kind === 'car' ? 2.2 : 3.8;
+
+    for (const pool of [this.trafficPool, this.policePool]) {
+      for (const other of pool) {
+        if (other === u || !other.active) continue;
+        const dx = other.body.position.x - pos.x;
+        const dz = other.body.position.z - pos.z;
+        const ahead = dx * fx + dz * fz;
+        if (ahead < 0 || ahead > nose + 7.5) continue;
+        if (Math.abs(dx * fz - dz * fx) >= width + 0.5) continue;
+        // Queueing behind traffic is a normal stop; nose to nose is a jam to recover from
+        return Math.cos((other.yaw || 0) - u.yaw) > 0 ? 'follow' : 'wall';
+      }
+    }
+    if (Math.hypot(pos.x - playerPos.x, pos.z - playerPos.z) > AI_SOLID_RADIUS && !u.displaced) return 'clear';
+
+    const hit = (yaw) => {
+      const cx = Math.cos(yaw);
+      const cz = -Math.sin(yaw);
+      for (const dist of [nose + 1.2, nose + 3.6, nose + 6]) {
+        if (this._blocked(pos.x + cx * dist, pos.z + cz * dist, width)) return true;
+      }
+      return false;
+    };
+    if (!hit(u.yaw)) return 'clear';
+    for (const turn of [0.45, -0.45, 0.9, -0.9]) {
+      if (!hit(u.yaw + turn)) return turn;
+    }
+    return 'wall';
   }
 
   _parkUnit(unit, isPolice = false) {
@@ -1236,62 +1448,7 @@ export class TrafficAndPoliceSystem {
     const curDist = Math.hypot(u.body.position.x - playerPos.x, u.body.position.z - playerPos.z);
     if (curDist < 330) return;
 
-    const inQL1A = playerPos.z > 1450;
-    const candidateLoops = inQL1A ? [6] : [0, 1, 2, 3, 5];
-
-    for (let attempt = 0; attempt < 6; attempt++) {
-      const loopIdx = candidateLoops[(u.id + attempt) % candidateLoops.length];
-      const loop = TRAFFIC_LOOPS[loopIdx];
-      const dir = loopIdx === 6 ? 1 : u.id % 2 === 0 ? 1 : -1;
-      const prevWpIdx = (u.id + attempt) % loop.length;
-      const wpIdx = (prevWpIdx + dir + loop.length) % loop.length;
-      const p0 = loop[prevWpIdx];
-      const p1 = loop[wpIdx];
-
-      const segDx = p1[0] - p0[0];
-      const segDz = p1[1] - p0[1];
-      const segLen = Math.hypot(segDx, segDz) || 1;
-      const laneOff =
-        loopIdx === 6
-          ? u.kind === 'moto'
-            ? 2.4
-            : -1.1
-          : u.kind === 'moto'
-            ? 5.0
-            : 2.5;
-
-      const t = 0.15 + (((u.id * 37 + attempt * 23) % 70) / 100);
-      const sx = p0[0] + segDx * t + (-segDz / segLen) * laneOff;
-      const sz = p0[1] + segDz * t + (segDx / segLen) * laneOff;
-      const dPlayer = Math.hypot(sx - playerPos.x, sz - playerPos.z);
-
-      if (dPlayer < 68 || dPlayer > 265) continue;
-
-      const occupied = this.trafficPool.some(
-        (other) =>
-          other !== u &&
-          other.active &&
-          Math.hypot(other.body.position.x - sx, other.body.position.z - sz) < 14
-      );
-      if (occupied) continue;
-
-      u.loopIdx = loopIdx;
-      u.dir = dir;
-      u.prevWpIdx = prevWpIdx;
-      u.wpIdx = wpIdx;
-      u.laneOffset = laneOff;
-      u.yaw = Math.atan2(-segDz, segDx);
-      u.currentSpeed = u.baseSpeed * 0.85;
-      const sy = this.map.getElevationAt(sx, sz) + 0.06;
-      u.body.position.set(sx, sy, sz);
-      u.body.velocity.set(0, 0, 0);
-      u.body.angularVelocity.set(0, 0, 0);
-      const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, u.yaw, 0));
-      u.body.quaternion.set(q.x, q.y, q.z, q.w);
-      u.mesh.position.copy(u.body.position);
-      u.mesh.quaternion.copy(u.body.quaternion);
-      break;
-    }
+    this._respawn(u, playerPos);
   }
 
   setQualityProfile(profile) {
@@ -1304,9 +1461,11 @@ export class TrafficAndPoliceSystem {
         u.active = true;
         u.mesh.visible = true;
         u.body.collisionResponse = true;
-        const p = TRAFFIC_LOOPS[u.loopIdx][u.wpIdx];
-        u.body.position.set(p[0] + i * 2.5, this.map.getElevationAt(p[0], p[1]) + 0.1, p[1]);
-        u.body.velocity.set(0, 0, 0);
+        if (!this._respawn(u, null)) {
+          const p = this._loop(u)[u.wpIdx];
+          u.body.position.set(p[0] + i * 2.5, this.map.getElevationAt(p[0], p[1]) + 0.1, p[1]);
+          u.body.velocity.set(0, 0, 0);
+        }
       } else if (!shouldActive && u.active) {
         this._parkUnit(u, false);
       }
@@ -1464,7 +1623,8 @@ export class TrafficAndPoliceSystem {
   _steerTowards(unit, targetX, targetZ, targetSpeed, dt, isSongHanOpen, leanMoto = false) {
     const pos = unit.body.position;
     if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y) || !Number.isFinite(pos.z)) {
-      const p = TRAFFIC_LOOPS[unit.loopIdx][unit.wpIdx];
+      const loop = this._loop(unit);
+      const p = loop[unit.wpIdx % loop.length];
       unit.body.position.set(p[0], this.map.getElevationAt(p[0], p[1]) + 0.1, p[1]);
       unit.body.velocity.set(0, 0, 0);
       unit.yaw = 0;
@@ -1500,9 +1660,20 @@ export class TrafficAndPoliceSystem {
   }
 
   update(dt, elapsed, playerCar, isSongHanOpen) {
+    this.playerBody = playerCar.chassisBody;
+    // Car-on-car contacts push sideways; overlapping boxes must not launch or roll the player
+    if (this.playerBumpTimer > 0) {
+      this.playerBumpTimer -= dt;
+      const b = this.playerBody;
+      if (b.velocity.y > 1.2) b.velocity.y = 1.2;
+      b.angularVelocity.x *= 0.6;
+      b.angularVelocity.z *= 0.6;
+    }
     const pPos = playerCar.chassisBody.position;
     const pVel = playerCar.chassisBody.velocity;
     const pVec = new THREE.Vector3(pPos.x, pPos.y, pPos.z);
+
+    if (!this.routes && this.map.roadNetwork && this.map.streetColliders) this._adoptRoutes();
 
     this.recycleTimer += dt;
     if (this.recycleTimer >= 0.12) {
@@ -1533,20 +1704,31 @@ export class TrafficAndPoliceSystem {
 
       if (u.knockedTimer > 0) {
         u.knockedTimer -= dt;
+        u.displaced = true;
+        u.body.collisionFilterMask = COLLISION_GROUPS.VEHICLE | COLLISION_GROUPS.WALL | COLLISION_GROUPS.GROUND;
+        // A shunted car slides and spins; box-on-box contacts must not launch it
+        if (u.body.velocity.y > 1.2) u.body.velocity.y = 1.2;
+        u.body.angularVelocity.x *= 0.8;
+        u.body.angularVelocity.z *= 0.8;
         u.mesh.position.copy(u.body.position);
         u.mesh.quaternion.copy(u.body.quaternion);
         continue;
       }
 
-      const loop = TRAFFIC_LOOPS[u.loopIdx];
+      const loop = this._loop(u);
+      if (u.wpIdx >= loop.length || u.prevWpIdx >= loop.length) {
+        u.prevWpIdx = 0;
+        u.wpIdx = (u.dir + loop.length) % loop.length;
+      }
       const wp = loop[u.wpIdx];
       const prevWp = loop[u.prevWpIdx];
       const pos = u.body.position;
       const segDx = wp[0] - prevWp[0];
       const segDz = wp[1] - prevWp[1];
       const segLen = Math.hypot(segDx, segDz) || 1;
-      const tx = wp[0] + (-segDz / segLen) * u.laneOffset;
-      const tz = wp[1] + (segDx / segLen) * u.laneOffset;
+      const laneOffset = this._laneOffset(u, wp);
+      let tx = wp[0] + (-segDz / segLen) * laneOffset;
+      let tz = wp[1] + (segDx / segLen) * laneOffset;
 
       if (Math.hypot(tx - pos.x, tz - pos.z) < 11.5) {
         u.prevWpIdx = u.wpIdx;
@@ -1554,13 +1736,74 @@ export class TrafficAndPoliceSystem {
       }
 
       let spd = u.baseSpeed;
+      let validStop = isSongHanOpen && Math.abs(pos.z + 1228) < 28 && pos.x > -105 && pos.x < 45;
       const dPlayer = Math.hypot(pPos.x - pos.x, pPos.z - pos.z);
       if (dPlayer < 17) {
         const dot = ((pPos.x - pos.x) * Math.cos(u.yaw) + (pPos.z - pos.z) * -Math.sin(u.yaw)) / (dPlayer || 1);
         if (dot > 0.55) {
           spd = 0;
+          validStop = true;
           if (playerCar.speedKmh > 45 && dPlayer < 14) this.audio.playHorn();
         }
+      }
+
+      // Near the player AI vehicles are solid against houses, trees, poles and guardrails
+      const solid = dPlayer < AI_SOLID_RADIUS || u.displaced;
+      u.body.collisionFilterMask = solid
+        ? COLLISION_GROUPS.VEHICLE | COLLISION_GROUPS.WALL
+        : COLLISION_GROUPS.VEHICLE;
+
+      if (u.reverseTimer > 0) {
+        // Stuck recovery: back out while turning away from the obstacle
+        u.reverseTimer -= dt;
+        u.yaw += u.reverseTurn * dt;
+        spd = -3.2;
+        tx = pos.x + Math.cos(u.yaw) * 10;
+        tz = pos.z - Math.sin(u.yaw) * 10;
+      } else {
+        const ahead = this._lookAhead(u, pPos);
+        if (ahead === 'follow') {
+          spd = 0;
+          validStop = true;
+          this.stats.frontBrakes += dt;
+        } else if (ahead === 'wall') {
+          spd = 0;
+          this.stats.frontBrakes += dt;
+        } else if (ahead !== 'clear') {
+          // Steer round the obstacle at reduced speed
+          spd = Math.min(spd, 5.5);
+          tx = pos.x + Math.cos(u.yaw + ahead) * 10;
+          tz = pos.z - Math.sin(u.yaw + ahead) * 10;
+          u.avoidTurn = ahead;
+          this.stats.avoidSteers += dt;
+        }
+
+        // Stuck: wants to move but has not for 4.5 s (queues and red-light style stops excluded)
+        const moved = Math.hypot(pos.x - (u.lastX ?? pos.x), pos.z - (u.lastZ ?? pos.z)) / dt;
+        if (!validStop && moved < STUCK_SPEED) u.stuckTimer = (u.stuckTimer || 0) + dt;
+        else if (moved > STUCK_SPEED * 2) {
+          u.stuckTimer = 0;
+          if (moved > 4) u.stuckCount = 0;
+        }
+        if (u.stuckTimer > STUCK_TIME) {
+          u.stuckTimer = 0;
+          u.stuckCount = (u.stuckCount || 0) + 1;
+          const hidden = dPlayer > 60;
+          if ((hidden || u.stuckCount > 2) && (this._respawn(u, pPos) || this._respawn(u, pPos, Infinity))) {
+            this.stats.stuckRespawns++;
+            u.displaced = false;
+            continue;
+          }
+          u.reverseTimer = 1.6;
+          u.reverseTurn = (u.avoidTurn || 0) >= 0 ? -0.7 : 0.7;
+          this.stats.stuckReversals++;
+        }
+      }
+      u.lastX = pos.x;
+      u.lastZ = pos.z;
+      // Shoved off its lane by the player: stay solid until back on the route
+      if (u.displaced && Math.abs((pos.x - prevWp[0]) * segDz - (pos.z - prevWp[1]) * segDx) / segLen < (wp[2] ?? 8) + 1) {
+        u.displaced = false;
       }
 
       this._steerTowards(u, tx, tz, spd, dt, isSongHanOpen, u.kind === 'moto');
@@ -1596,12 +1839,16 @@ export class TrafficAndPoliceSystem {
         this.addHeat(90, 'CHẠY QUÁ TỐC ĐỘ QUA XE TUẦN TRA CSGT!');
       }
 
+      // A knocked cruiser needs the ground under it; a driven one follows the terrain itself
+      p.body.collisionFilterMask =
+        p.knockedTimer > 0 ? COLLISION_GROUPS.VEHICLE | COLLISION_GROUPS.GROUND | COLLISION_GROUPS.WALL : COLLISION_GROUPS.VEHICLE;
       if (p.knockedTimer > 0) {
         p.knockedTimer -= dt;
+        if (p.body.velocity.y > 1.2) p.body.velocity.y = 1.2;
       } else if (!chasing) {
         if (distToPlayer > 480) {
           p.loopIdx = pPos.z > 1450 ? 6 : i % 4;
-          const lp = TRAFFIC_LOOPS[p.loopIdx];
+          const lp = this._loop(p);
           p.prevWpIdx = 0;
           p.wpIdx = 1 % lp.length;
           const p0 = lp[0];
@@ -1613,13 +1860,17 @@ export class TrafficAndPoliceSystem {
             p.yaw = Math.atan2(-(p1[1] - p0[1]), p1[0] - p0[0]);
           }
         }
-        const loop = TRAFFIC_LOOPS[p.loopIdx];
+        const loop = this._loop(p);
+        if (p.wpIdx >= loop.length || p.prevWpIdx >= loop.length) {
+          p.prevWpIdx = 0;
+          p.wpIdx = 1;
+        }
         const wp = loop[p.wpIdx];
         const prevWp = loop[p.prevWpIdx];
         const segDx = wp[0] - prevWp[0];
         const segDz = wp[1] - prevWp[1];
         const segLen = Math.hypot(segDx, segDz) || 1;
-        const off = p.loopIdx === 6 ? -1.2 : 2.4;
+        const off = this._laneOffset(p, wp);
         const tx = wp[0] + (-segDz / segLen) * off;
         const tz = wp[1] + (segDx / segLen) * off;
         if (Math.hypot(tx - p.body.position.x, tz - p.body.position.z) < 11.5) {

@@ -403,7 +403,7 @@ export class RealRoadNetwork {
     let runStart = 0;
     const flush = () => {
       if (run.length >= 2 && st[run[run.length - 1]].s - st[run[0]].s > 24) {
-        const o = side * (halfW + Math.max(0.9, sw * 0.6));
+        const o = side * (halfW + Math.max(1.05, sw * 0.62));
         this.walkRuns.push(run.map((k) => [st[k].x + st[k].nx * o, st[k].z + st[k].nz * o]));
       }
       if (run.length >= 2 && !road.isLink) {
@@ -453,7 +453,8 @@ export class RealRoadNetwork {
       // Tree pits just behind the kerb, lamps between them
       const treeSlot = Math.floor((a.s + side * 3) / treeGap);
       if (Math.floor((b.s + side * 3) / treeGap) !== treeSlot && a.s - runStart > 5) {
-        const o = side * (halfW + (road.rank >= 2 ? 0.95 : 0.7));
+        // Pit centre 0.6 m behind the kerb face, clear of the walking line further in
+        const o = side * (halfW + (road.rank >= 2 ? 0.62 : 0.45));
         const hash = Math.abs(Math.sin(road.idx * 12.9898 + treeSlot * 78.233 + side) * 43758.5453) % 1;
         if (road.rank >= 2 || hash < 0.55) {
           this.treeSpots.push({
@@ -461,6 +462,7 @@ export class RealRoadNetwork {
             z: b.z + b.nz * o,
             kind: road.rank >= 2 ? 'street' : 'small',
             seed: hash,
+            yaw: Math.atan2(b.nx, b.nz),
           });
         }
       }
@@ -550,6 +552,19 @@ export class RealRoadNetwork {
       const a = st[k];
       const b = st[k + 1];
       this._slab(a, b, o, o, 0.1, 0.8, true);
+      // Highway signs stand behind the guardrail, facing oncoming traffic of this carriageway
+      const signSlot = Math.floor((a.s + side * 30) / 170);
+      if (Math.floor((b.s + side * 30) / 170) !== signSlot) {
+        const so = side * (halfW + 1.5);
+        const l = Math.hypot(b.nx, b.nz) || 1;
+        this.signSpots.push({
+          x: b.x + b.nx * so,
+          z: b.z + b.nz * so,
+          fx: -b.nz / l,
+          fz: b.nx / l,
+          kind: ['speed60', 'noStop', 'warnCross'][(signSlot + (side > 0 ? 0 : 1)) % 3],
+        });
+      }
       for (let s = Math.ceil(a.s / 4) * 4; s < b.s; s += 4) {
         const t = (s - a.s) / (b.s - a.s);
         const x = a.x + (b.x - a.x) * t + a.nx * (o + side * 0.08);

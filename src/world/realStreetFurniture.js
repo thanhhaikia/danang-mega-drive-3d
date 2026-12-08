@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { SignField } from './signField.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 const CELL = 300;
@@ -333,60 +334,11 @@ export class RealStreetFurniture {
     this._placeSigns(net.signSpots);
   }
 
-  /** Traffic signs batched into one mesh per cell, all drawn from a single atlas. */
+  /** Traffic signs: one instanced mesh per cell drawn from a single atlas (see SignField). */
   _placeSigns(spots) {
-    const mat = new THREE.MeshStandardMaterial({
-      map: buildSignAtlas(),
-      alphaTest: 0.5,
-      roughness: 0.55,
-      metalness: 0.1,
-    });
-    for (const list of this._cells(spots)) {
-      const pos = [];
-      const nor = [];
-      const uv = [];
-      const idx = [];
-      let cx = 0;
-      let cz = 0;
-      const quad = (c, rx, rz, fx, fz, hw, hh, tile) => {
-        const base = pos.length / 3;
-        const u0 = (tile % 4) / 4;
-        const v0 = 1 - (Math.floor(tile / 4) + 1) / 4;
-        for (const [a, b] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
-          pos.push(c[0] + rx * hw * a, c[1] + hh * b, c[2] + rz * hw * a);
-          nor.push(fx, 0, fz);
-          uv.push(u0 + (a + 1) * 0.125, v0 + (b + 1) * 0.125);
-        }
-        idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
-      };
-      for (const s of list) {
-        cx += s.x / list.length;
-        cz += s.z / list.length;
-        const tile = SIGN_TILES[s.kind];
-        const rx = s.fz;
-        const rz = -s.fx;
-        const y = 2.35;
-        const c = [s.x + s.fx * 0.04, y, s.z + s.fz * 0.04];
-        quad(c, rx, rz, s.fx, s.fz, 0.36, 0.36, tile.front);
-        quad([s.x + s.fx * 0.025, y, s.z + s.fz * 0.025], -rx, -rz, -s.fx, -s.fz, 0.36, 0.36, tile.back);
-        // Galvanised post seen from all four sides
-        for (const [px, pz] of [[s.fx, s.fz], [-s.fx, -s.fz], [rx, rz], [-rx, -rz]]) {
-          quad([s.x + px * 0.035, 1.3, s.z + pz * 0.035], pz, -px, px, pz, 0.035, 1.3, 11);
-        }
-      }
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-      geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
-      geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-      geo.setIndex(idx);
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.castShadow = true;
-      mesh.userData.cx = cx;
-      mesh.userData.cz = cz;
-      mesh.userData.range = 300;
-      this.group.add(mesh);
-      this.streetscape.treeCells.push(mesh);
-    }
+    const field = new SignField(this.group, this._cells(spots), buildSignAtlas(), SIGN_TILES);
+    for (const mesh of field.meshes) this.streetscape.treeCells.push(mesh);
+    this.streetscape.signField = field;
   }
 
   _cells(items) {
@@ -430,6 +382,7 @@ export class RealStreetFurniture {
   }
 
   _plantTrees(spots) {
+    this._buildPlanters(spots);
     const species = {
       // Shade trees along avenues (bàng / sao đen scale), smaller alley trees, ornamental median trees
       street: [
@@ -460,6 +413,29 @@ export class RealStreetFurniture {
         );
       });
     }
+  }
+
+  /** Square tree pits: a raised concrete rim around dark soil, aligned with the kerb. */
+  _buildPlanters(spots) {
+    const rim = new THREE.BoxGeometry(1, 0.1, 1);
+    const soil = new THREE.BoxGeometry(0.8, 0.12, 0.8);
+    const soilMat = new THREE.MeshStandardMaterial({ color: 0x4a3a2a, roughness: 1 });
+    this._instance(
+      spots.filter((s) => s.kind !== 'median'),
+      [
+        [rim, this.concreteMat, false],
+        [soil, soilMat, false],
+      ],
+      (s, d) => {
+        const size = s.kind === 'street' ? 1.05 : 0.72;
+        d.position.set(s.x, 0.19, s.z);
+        d.rotation.set(0, s.yaw || 0, 0);
+        d.scale.set(size, 1, size);
+        return null;
+      },
+      160,
+      false
+    );
   }
 
   _plantHedges(spots) {

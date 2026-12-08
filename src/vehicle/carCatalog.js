@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { assetUrl } from '../assetBase.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
@@ -244,7 +245,7 @@ function getGltfLoader() {
 let lineupManifest = null;
 function getLineupManifest() {
   if (!lineupManifest) {
-    lineupManifest = fetch('/models/lineup/manifest.json')
+    lineupManifest = fetch(assetUrl('/models/lineup/manifest.json'))
       .then((r) => (r.ok ? r.json() : {}))
       .then((m) => ({ ids: new Set(m.available || []), overrides: m.overrides || {} }))
       .catch(() => ({ ids: new Set(), overrides: {} }));
@@ -279,12 +280,15 @@ export function hasLineupModel(id) {
 /** Resolves which GLB + normalization spec to use for a catalog entry. */
 export async function loadCarModelForSpec(spec) {
   const manifest = await getLineupManifest();
-  if (manifest.ids.has(spec.id)) {
-    const o = manifest.overrides[spec.id] || {};
+  // `bodyFrom`: no GLB of its own yet, so it wears a sibling model of the same brand, rescaled
+  const bodyId = manifest.ids.has(spec.id) ? spec.id : manifest.ids.has(spec.bodyFrom) ? spec.bodyFrom : null;
+  if (bodyId) {
+    const o = manifest.overrides[bodyId] || {};
     // Node hints and refSpan belong to the old body; the lineup GLB is scaled by its real length
     const own = {
       ...spec,
-      url: `/models/lineup/${spec.id}.glb`,
+      url: `/models/lineup/${bodyId}.glb`,
+      isPlaceholder: bodyId !== spec.id,
       refSpan: undefined,
       frontHint: undefined,
       rearHint: undefined,
