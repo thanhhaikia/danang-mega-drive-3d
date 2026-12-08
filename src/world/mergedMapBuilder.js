@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { getPbrMaps, getWaterNormalMap, applyWorldSpaceUv, applyGroundDetail } from '../render/realism.js';
 import * as CANNON from 'cannon-es';
 
 export const COLLISION_GROUPS = {
@@ -262,6 +263,13 @@ function createProceduralTextures() {
   bEm.width = 256;
   bEm.height = 512;
   const ectx = bEm.getContext('2d');
+  // Roughness (G) / metalness (B) atlas aligned with the facade: matte plaster walls, glossy reflective glass
+  const bRM = document.createElement('canvas');
+  bRM.width = 256;
+  bRM.height = 512;
+  const rmctx = bRM.getContext('2d');
+  rmctx.fillStyle = 'rgb(0,225,0)';
+  rmctx.fillRect(0, 0, 256, 512);
 
   // Warm urban plaster/glass base so buildings look realistic in Daylight Google Maps mode!
   bctx.fillStyle = '#cbd5e1';
@@ -284,6 +292,10 @@ function createProceduralTextures() {
       // Tinted reflective window pane
       bctx.fillStyle = '#1e3a5f';
       bctx.fillRect(x, y, 24, 18);
+      rmctx.fillStyle = 'rgb(0,18,235)';
+      rmctx.fillRect(x, y, 24, 18);
+      bctx.fillStyle = '#64748b';
+      bctx.fillRect(x - 1, y + 18, 26, 2);
       if (Math.random() < 0.48) {
         const tint = palette[Math.floor(Math.random() * palette.length)];
         ectx.fillStyle = tint;
@@ -295,6 +307,10 @@ function createProceduralTextures() {
   facadeMap.wrapS = THREE.RepeatWrapping;
   facadeMap.wrapT = THREE.RepeatWrapping;
   facadeMap.colorSpace = THREE.SRGBColorSpace;
+
+  const facadeRoughMetal = new THREE.CanvasTexture(bRM);
+  facadeRoughMetal.wrapS = THREE.RepeatWrapping;
+  facadeRoughMetal.wrapT = THREE.RepeatWrapping;
 
   const facadeEmissive = new THREE.CanvasTexture(bEm);
   facadeEmissive.wrapS = THREE.RepeatWrapping;
@@ -319,7 +335,7 @@ function createProceduralTextures() {
   waterNormal.wrapT = THREE.RepeatWrapping;
   waterNormal.repeat.set(36, 36);
 
-  return { asphaltColor, facadeMap, facadeEmissive, waterNormal };
+  return { asphaltColor, facadeMap, facadeEmissive, facadeRoughMetal, waterNormal };
 }
 
 export function createNeonSignTexture(label, bgColor = '#081226', textColor = '#38bdf8') {
@@ -487,36 +503,48 @@ export class MergedMapBuilder {
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.bias = -0.0004;
+    this.sunLight.shadow.normalBias = 0.03;
     this.scene.add(this.sunLight, this.sunLight.target);
   }
 
   _buildMaterials() {
+    // Real scanned CC0 asphalt (ambientCG) projected in world space: ~6 m per tile on every road/apron
     this.roadMat = new THREE.MeshStandardMaterial({
-      map: this.textures.asphaltColor,
-      roughness: 0.48,
-      metalness: 0.16,
+      ...getPbrMaps('asphalt'),
+      color: 0x4d4d4d,
+      roughness: 1.0,
+      metalness: 0.0,
+      normalScale: new THREE.Vector2(0.45, 0.45),
+      envMapIntensity: 0.35,
     });
+    applyWorldSpaceUv(this.roadMat, 6);
 
     this.buildingMat = new THREE.MeshStandardMaterial({
       map: this.textures.facadeMap,
       emissiveMap: this.textures.facadeEmissive,
       emissive: new THREE.Color(0xffffff),
       emissiveIntensity: 0.0,
-      roughness: 0.52,
-      metalness: 0.22,
+      roughnessMap: this.textures.facadeRoughMetal,
+      metalnessMap: this.textures.facadeRoughMetal,
+      roughness: 1.0,
+      metalness: 1.0,
+      envMapIntensity: 1.15,
       vertexColors: true,
     });
 
+    // Physically-based water: Fresnel reflections of the HDRI sky + flowing ripple normals
     this.waterMat = new THREE.MeshStandardMaterial({
-      color: 0x0e4a6f,
-      roughness: 0.12,
-      metalness: 0.78,
-      normalMap: this.textures.waterNormal,
-      normalScale: new THREE.Vector2(0.5, 0.5),
+      color: 0x0b4f63,
+      roughness: 0.05,
+      metalness: 0.0,
+      normalMap: getWaterNormalMap(1),
+      normalScale: new THREE.Vector2(0.55, 0.55),
+      envMapIntensity: 1.35,
       transparent: true,
-      opacity: 0.82,
+      opacity: 0.92,
     });
+    applyWorldSpaceUv(this.waterMat, 38, [0.006, 0.004]);
   }
 
   _buildBaseSatelliteTerrainAndWater() {
@@ -530,9 +558,10 @@ export class MergedMapBuilder {
 
     this.groundMatVisual = new THREE.MeshStandardMaterial({
       color: 0x2b362c,
-      roughness: 0.92,
-      metalness: 0.03,
+      roughness: 0.95,
+      metalness: 0.0,
     });
+    applyGroundDetail(this.groundMatVisual, 'ground', 6, 0.7);
     const groundPlane = new THREE.Mesh(new THREE.PlaneGeometry(w, d), this.groundMatVisual);
     groundPlane.rotation.x = -Math.PI / 2;
     groundPlane.position.set(cx, -0.02, cz);
@@ -601,7 +630,12 @@ export class MergedMapBuilder {
     this.horizonGroup.add(new THREE.Mesh(seaGeo, this.waterMat));
 
     // Sơn Trà Mountain Peninsula 3D Terrain Silhouette in North-East (x ~ 2200, z ~ -2550)
-    const mtnMat = new THREE.MeshStandardMaterial({ color: 0x1e3f28, roughness: 0.94 });
+    const mtnMat = new THREE.MeshStandardMaterial({
+      ...getPbrMaps('ground'),
+      color: 0x5d7a4c,
+      roughness: 1.0,
+    });
+    applyWorldSpaceUv(mtnMat, 40);
     const sonTraPeaks = [
       [2150, -2550, 520, 290],
       [2650, -2450, 480, 340],
@@ -1033,32 +1067,32 @@ export class MergedMapBuilder {
     this.atmosphere = ['day', 'sunset', 'night'].includes(mode) ? mode : 'day';
     if (this.atmosphere === 'day') {
       this.scene.background = new THREE.Color(0x60a5fa);
-      this.scene.fog = new THREE.FogExp2(0xbfdbfe, 0.00013);
+      this.scene.fog = new THREE.FogExp2(0xc8d6e2, 0.00022);
       this.hemiLight.color.setHex(0xe0f2fe);
       this.hemiLight.groundColor.setHex(0x475569);
-      this.hemiLight.intensity = 1.25;
-      this.sunLight.color.setHex(0xfffbeb);
-      this.sunLight.intensity = 2.35;
+      this.hemiLight.intensity = 0.4;
+      this.sunLight.color.setHex(0xfff1dc);
+      this.sunLight.intensity = 3.1;
       if (this.buildingMat) this.buildingMat.emissiveIntensity = 0.04;
-      if (this.waterMat) this.waterMat.color.setHex(0x0284c7);
+      if (this.waterMat) this.waterMat.color.setHex(0x0b4f63);
     } else if (this.atmosphere === 'sunset') {
       this.scene.background = new THREE.Color(0x3b1d36);
-      this.scene.fog = new THREE.FogExp2(0x4a253b, 0.00065);
+      this.scene.fog = new THREE.FogExp2(0x8a6a66, 0.00045);
       this.hemiLight.color.setHex(0xffb478);
       this.hemiLight.groundColor.setHex(0x281e32);
-      this.hemiLight.intensity = 1.05;
+      this.hemiLight.intensity = 0.35;
       this.sunLight.color.setHex(0xff9e5e);
-      this.sunLight.intensity = 2.15;
+      this.sunLight.intensity = 2.6;
       if (this.buildingMat) this.buildingMat.emissiveIntensity = 0.35;
       if (this.waterMat) this.waterMat.color.setHex(0x1e3a5f);
     } else {
       this.scene.background = new THREE.Color(0x050814);
-      this.scene.fog = new THREE.FogExp2(0x070c1c, 0.00085);
+      this.scene.fog = new THREE.FogExp2(0x0a1222, 0.0007);
       this.hemiLight.color.setHex(0x5b7db1);
       this.hemiLight.groundColor.setHex(0x0b101d);
-      this.hemiLight.intensity = 0.85;
+      this.hemiLight.intensity = 0.3;
       this.sunLight.color.setHex(0x8bb8ff);
-      this.sunLight.intensity = 1.1;
+      this.sunLight.intensity = 0.55;
       if (this.buildingMat) this.buildingMat.emissiveIntensity = 1.05;
       if (this.waterMat) this.waterMat.color.setHex(0x071a30);
     }
@@ -1069,10 +1103,6 @@ export class MergedMapBuilder {
     this.qualityProfile = profile === 'mobile' ? 'mobile' : 'high';
     const high = this.qualityProfile === 'high';
     this.sunLight.castShadow = high;
-    if (this.roadMat) {
-      this.roadMat.roughness = high ? 0.42 : 0.6;
-      this.roadMat.metalness = high ? 0.2 : 0.1;
-    }
   }
 
   updateChunks(playerPos) {
