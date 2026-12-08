@@ -365,7 +365,7 @@ export class MultiSurfaceCar {
         }
 
         // One mesh per material: a Sketchfab car is 200+ sub-meshes, each its own draw call
-        const built = optimizeCarHolder(buildNormalizedCarInstance(gltf, modelSpec), `${modelSpec.url}|player`);
+        const built = optimizeCarHolder(buildNormalizedCarInstance(gltf, modelSpec), `${modelSpec.url}|${modelSpec.id}|player`);
         this.activeModelHolder = built.holder;
         this.paintMaterials = built.paintMaterials;
 
