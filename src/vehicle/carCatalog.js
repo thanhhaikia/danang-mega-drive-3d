@@ -117,7 +117,7 @@ export const CAR_BRANDS = [
     brand: 'CSGT Việt Nam',
     name: 'Xe Tuần Tra Cảnh Sát Giao Thông',
     badge: 'BỘ CÔNG AN • ĐÈN ƯU TIÊN XANH-ĐỎ',
-    url: '/models/oc_police_car.glb',
+    bodyFrom: 'mazda3', // the original police GLB is truncated and cannot be decoded
     isPoliceCruiser: true,
     lengthMeters: 4.75,
     groundOffsetY: -0.68,
@@ -128,9 +128,7 @@ export const CAR_BRANDS = [
     nitroTorque: 16800,
     defaultColor: 0xf8fafc,
     plate: '43A - 001.13',
-    frontHint: 'Headlight_L',
-    rearHint: 'Fuel_Flap',
-    paintMatchers: ['paint_police'],
+    paintMatchers: [],
     desc: 'Xe tuần tra CSGT sơn trắng chuẩn Bộ Công An, tem sườn phản quang xanh-đỏ & thanh đèn LED chớp kép.',
   },
   {

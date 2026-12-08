@@ -368,31 +368,9 @@ export class MultiSurfaceCar {
 
         // Special Vietnamese CSGT Police Cruiser livery & roof LED strobe setup!
         if (spec.isPoliceCruiser) {
-          let redLensMat = null;
-          let blueLensMat = null;
-          this.activeModelHolder.traverse((child) => {
-            if (!child.isMesh) return;
-            const mName = (child.material?.name || '').toLowerCase();
-            const cName = (child.name || '').toLowerCase();
-            if (mName.includes('livery_accent')) {
-              child.material = new THREE.MeshPhysicalMaterial({
-                color: 0x1d4ed8,
-                metalness: 0.4,
-                roughness: 0.22,
-                clearcoat: 0.9,
-              });
-            } else if (mName.includes('livery_letter')) {
-              child.visible = false;
-            }
-            if (cName.includes('lightbarlensa')) {
-              redLensMat = new THREE.MeshBasicMaterial({ color: 0xff1e1e });
-              child.material = redLensMat;
-            } else if (cName.includes('lightbarlensb')) {
-              blueLensMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
-              child.material = blueLensMat;
-            }
-          });
-          attachRaycastClampedCsgtKit(this.activeModelHolder, this.activeModelHolder, 0, true);
+          const { lightRefs } = attachRaycastClampedCsgtKit(this.activeModelHolder, this.activeModelHolder, 0, false);
+          const redLensMat = lightRefs?.redEmitterMat ?? null;
+          const blueLensMat = lightRefs?.blueEmitterMat ?? null;
           if (this.plateMesh) this.plateMesh.visible = false;
           this.playerPoliceStrobe = { redLensMat, blueLensMat };
         }

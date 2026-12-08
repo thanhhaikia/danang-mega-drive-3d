@@ -776,139 +776,26 @@ export function createVehicleMesh(kind, colorHex, index = 0) {
       lightBeacon: initBar.lightBeacon,
     };
 
-    const useFactoryPoliceSedan = index % 3 !== 1; // 2/3 dedicated Police Sedan GLB, 1/3 Mercedes G63 CSGT SUV!
-    if (useFactoryPoliceSedan) {
-      loadCarGltf('/models/oc_police_car.glb')
-        .then((gltf) => {
-          const clone = gltf.scene.clone(true);
-          const orient = new THREE.Group();
-          orient.rotation.y = Math.PI / 2; // native +Z forward -> +X forward!
-          orient.scale.setScalar(1.03);
-          orient.add(clone);
-          orient.updateMatrixWorld(true);
-
-          const box = new THREE.Box3().setFromObject(orient);
-          const ctr = box.getCenter(new THREE.Vector3());
-          orient.position.set(-ctr.x, 0.02 - box.min.y, -ctr.z);
-          orient.updateMatrixWorld(true);
-
-          let lensA = null;
-          let lensB = null;
-          const whitePaint = new THREE.MeshPhysicalMaterial({
-            color: 0xf8fafc,
-            metalness: 0.32,
-            roughness: 0.16,
-            clearcoat: 1.0,
-          });
-          const csgtBlueAccent = new THREE.MeshPhysicalMaterial({
-            color: 0x1d4ed8,
-            metalness: 0.4,
-            roughness: 0.22,
-            clearcoat: 0.9,
-          });
-          const redLensMat = new THREE.MeshBasicMaterial({ color: 0xff1e1e });
-          const blueLensMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
-
-          clone.traverse((child) => {
-            if (!child.isMesh) return;
-            child.castShadow = true;
-            child.receiveShadow = true;
-            const mName = (child.material?.name || '').toLowerCase();
-            const cName = (child.name || '').toLowerCase();
-
-            if (mName.includes('paint_police')) {
-              child.material = whitePaint;
-            } else if (mName.includes('livery_accent')) {
-              child.material = csgtBlueAccent;
-            } else if (mName.includes('livery_letter')) {
-              child.visible = false; // hide foreign text so Vietnamese CSGT livery shines cleanly!
-            }
-            if (cName.includes('lightbarlensa')) {
-              child.material = redLensMat;
-              lensA = child;
-            } else if (cName.includes('lightbarlensb')) {
-              child.material = blueLensMat;
-              lensB = child;
-            }
-          });
-
-          group.remove(fallbackCarHolder);
-          group.add(orient);
-
-          // Clamp Vietnamese CSGT door decals, hood shield & blue 43A government plates flush via Raycaster!
-          attachRaycastClampedCsgtKit(group, orient, index, true);
-
-          // Attach optical strobe corona sprites directly to the factory 3D roof lightbar lenses!
-          const glowTex = getStrobeGlowTexture();
-          const rFlare = new THREE.Sprite(
-            new THREE.SpriteMaterial({
-              map: glowTex,
-              color: 0xff1a1a,
-              blending: THREE.AdditiveBlending,
-              transparent: true,
-              depthWrite: false,
-            })
-          );
-          const bFlare = new THREE.Sprite(
-            new THREE.SpriteMaterial({
-              map: glowTex,
-              color: 0x0099ff,
-              blending: THREE.AdditiveBlending,
-              transparent: true,
-              depthWrite: false,
-            })
-          );
-          rFlare.scale.set(0.85, 0.55, 1);
-          bFlare.scale.set(0.85, 0.55, 1);
-
-          const invGroup = new THREE.Matrix4().copy(group.matrixWorld).invert();
-          if (lensA && lensB) {
-            const cA = new THREE.Box3().setFromObject(lensA).getCenter(new THREE.Vector3()).applyMatrix4(invGroup);
-            const cB = new THREE.Box3().setFromObject(lensB).getCenter(new THREE.Vector3()).applyMatrix4(invGroup);
-            rFlare.position.copy(cA).add(new THREE.Vector3(0, 0.03, 0));
-            bFlare.position.copy(cB).add(new THREE.Vector3(0, 0.03, 0));
-          } else {
-            rFlare.position.set(-0.08, 1.56, -0.34);
-            bFlare.position.set(-0.08, 1.56, 0.34);
-          }
-          const beacon = new THREE.PointLight(0x3b82f6, 0, 22, 1.6);
-          beacon.position.set(-0.08, 1.82, 0);
-          group.add(rFlare, bFlare, beacon);
-
-          strobeCtrl.redMat = redLensMat;
-          strobeCtrl.blueMat = blueLensMat;
-          strobeCtrl.redFlare = rFlare;
-          strobeCtrl.blueFlare = bFlare;
-          strobeCtrl.lightBeacon = beacon;
-        })
-        .catch(() => {});
-    } else {
-      // Mercedes-AMG G63 CSGT Special Patrol SUV with 0.000m Raycast-Clamped Roof Lightbar & Door Livery!
-      const baseSpec = CAR_BRANDS.find((b) => b.id === 'mercedes') || CAR_BRANDS[1];
-      const csgtSuvSpec = {
-        ...baseSpec,
-        defaultColor: 0xf8fafc,
-        groundOffsetY: 0.02,
-      };
-      loadCarGltf(csgtSuvSpec.url)
-        .then((gltf) => {
-          const built = optimizeCarHolder(
-            buildNormalizedCarInstance(gltf, csgtSuvSpec),
-            `${csgtSuvSpec.url}|police`
-          );
-          group.remove(fallbackCarHolder);
-          group.add(built.holder);
-          const { lightRefs } = attachRaycastClampedCsgtKit(group, built.holder, index, false);
-          if (lightRefs) {
-            strobeCtrl.redMat = lightRefs.redEmitterMat;
-            strobeCtrl.blueMat = lightRefs.blueEmitterMat;
-            strobeCtrl.redFlare = lightRefs.redFlare;
-            strobeCtrl.blueFlare = lightRefs.blueFlare;
-            strobeCtrl.lightBeacon = lightRefs.lightBeacon;
-          }
-        })
-        .catch(() => {});
-    }
+    // 2/3 patrol sedans, 1/3 Mercedes G63 special patrol SUVs, both wearing the CSGT kit
+    const patrolSpec = CAR_BRANDS.find((b) => b.id === (index % 3 !== 1 ? 'csgt_police' : 'mercedes')) || CAR_BRANDS[1];
+    loadCarModelForSpec(patrolSpec)
+      .then(({ gltf, spec: modelSpec }) => {
+        const built = optimizeCarHolder(
+          buildNormalizedCarInstance(gltf, { ...modelSpec, defaultColor: 0xf8fafc, groundOffsetY: 0.02 }),
+          `${patrolSpec.id}|police`
+        );
+        group.remove(fallbackCarHolder);
+        group.add(built.holder);
+        const { lightRefs } = attachRaycastClampedCsgtKit(group, built.holder, index, false);
+        if (lightRefs) {
+          strobeCtrl.redMat = lightRefs.redEmitterMat;
+          strobeCtrl.blueMat = lightRefs.blueEmitterMat;
+          strobeCtrl.redFlare = lightRefs.redFlare;
+          strobeCtrl.blueFlare = lightRefs.blueFlare;
+          strobeCtrl.lightBeacon = lightRefs.lightBeacon;
+        }
+      })
+      .catch((err) => console.warn('Police model failed to load:', err));
 
     return { group, strobeCtrl };
   }
