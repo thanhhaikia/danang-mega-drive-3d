@@ -1274,7 +1274,7 @@ export class VietnamStreetscape {
 
   /**
    * Shifts a sidewalk path sideways until a 0.9 m wide walker lane along it misses every house,
-   * trunk, pole and sign post; marks the path unusable when no such lane exists.
+   * trunk, pole and sign post and stays off the road; marks the path unusable when no such lane exists.
    */
   _clearWalkway(path, col) {
     path.clear = true;
@@ -1282,11 +1282,18 @@ export class VietnamStreetscape {
     const nx = -(path.z1 - path.z0) / path.len;
     const nz = (path.x1 - path.x0) / path.len;
     const steps = Math.ceil(path.len / 0.8);
+    const net = this.map.roadNetwork;
     for (const shift of [0, 0.4, -0.4, 0.8, -0.8]) {
       let free = true;
       for (let k = 0; free && k <= steps; k++) {
         const u = k / steps;
-        free = !col.wallHit(path.x0 + (path.x1 - path.x0) * u + nx * shift, path.z0 + (path.z1 - path.z0) * u + nz * shift, 0.45);
+        const cx = path.x0 + (path.x1 - path.x0) * u;
+        const cz = path.z0 + (path.z1 - path.z0) * u;
+        free = !col.wallHit(cx + nx * shift, cz + nz * shift, 0.45);
+        // Walkers use the two lanes 0.38 m either side of the line; neither may be on the carriageway
+        for (const lane of [shift - 0.38, shift + 0.38]) {
+          if (free && net?.roadAt(cx + nx * lane, cz + nz * lane)) free = false;
+        }
       }
       if (!free) continue;
       path.x0 += nx * shift;
