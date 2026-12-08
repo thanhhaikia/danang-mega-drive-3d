@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { VN_LINEUP, BASE_CATALOG_CODES } from './vietnamLineup.js';
 
 export const CAR_BRANDS = [
   {
@@ -209,6 +210,13 @@ export const CAR_BRANDS = [
   },
 ];
 
+const BASE_GROUPS = { bmw: 'BMW', mazda: 'Mazda', kia: 'Kia', honda_sh: 'Xe máy', honda_lead: 'Xe máy', vespa: 'Xe máy', vinfast: 'Xe máy' };
+for (const b of CAR_BRANDS) {
+  b.group = BASE_GROUPS[b.id] || 'Khác';
+  if (BASE_CATALOG_CODES[b.id]) b.code = BASE_CATALOG_CODES[b.id];
+}
+CAR_BRANDS.push(...VN_LINEUP);
+
 export const CAR_PAINTS = [
   { name: 'Màu Hãng Mặc Định', hex: null },
   { name: 'Đỏ Pha Lê (Soul Red)', hex: 0xb91c1c },
@@ -231,6 +239,68 @@ function getGltfLoader() {
     sharedLoader.setMeshoptDecoder(MeshoptDecoder);
   }
   return sharedLoader;
+}
+
+let lineupManifest = null;
+function getLineupManifest() {
+  if (!lineupManifest) {
+    lineupManifest = fetch('/models/lineup/manifest.json')
+      .then((r) => (r.ok ? r.json() : {}))
+      .then((m) => ({ ids: new Set(m.available || []), overrides: m.overrides || {} }))
+      .catch(() => ({ ids: new Set(), overrides: {} }));
+  }
+  return lineupManifest;
+}
+
+// Lineup entries without their own GLB borrow the closest realistic body, rescaled to the real length
+function placeholderSpec(spec) {
+  const base = CAR_BRANDS.find((b) => b.id === spec.fallbackId) || CAR_BRANDS[0];
+  const k = spec.lengthMeters / base.lengthMeters;
+  return {
+    ...base,
+    id: spec.id,
+    brand: spec.brand,
+    name: spec.name,
+    lengthMeters: spec.lengthMeters,
+    defaultColor: spec.defaultColor,
+    plate: spec.plate,
+    refSpan: base.refSpan ? base.refSpan * k : undefined,
+    isPlaceholder: true,
+  };
+}
+
+let lineupIdsLoaded = new Set();
+getLineupManifest().then((m) => (lineupIdsLoaded = m.ids));
+/** Sync check; the manifest is fetched at startup, long before the player opens the showroom. */
+export function hasLineupModel(id) {
+  return lineupIdsLoaded.has(id);
+}
+
+/** Resolves which GLB + normalization spec to use for a catalog entry. */
+export async function loadCarModelForSpec(spec) {
+  const manifest = await getLineupManifest();
+  if (manifest.ids.has(spec.id)) {
+    const o = manifest.overrides[spec.id] || {};
+    // Node hints and refSpan belong to the old body; the lineup GLB is scaled by its real length
+    const own = {
+      ...spec,
+      url: `/models/lineup/${spec.id}.glb`,
+      refSpan: undefined,
+      frontHint: undefined,
+      rearHint: undefined,
+      yawDeg: o.yawDeg || 0,
+      paintMatchers: o.paint || spec.paintMatchers || [],
+      hideMeshes: o.hide,
+    };
+    try {
+      return { gltf: await loadCarGltf(own.url), spec: own };
+    } catch (err) {
+      console.warn('Lineup GLB failed, using placeholder body:', own.url, err);
+    }
+  }
+  if (spec.url) return { gltf: await loadCarGltf(spec.url), spec };
+  const fallback = placeholderSpec(spec);
+  return { gltf: await loadCarGltf(fallback.url), spec: fallback };
 }
 
 export function loadCarGltf(url) {
@@ -404,7 +474,7 @@ export function buildNormalizedCarInstance(gltf, spec) {
   }
 
   const orientGroup = new THREE.Group();
-  orientGroup.rotation.y = yawFix;
+  orientGroup.rotation.y = yawFix + THREE.MathUtils.degToRad(spec.yawDeg || 0);
   orientGroup.add(rootClone);
   orientGroup.updateMatrixWorld(true);
 
@@ -419,23 +489,32 @@ export function buildNormalizedCarInstance(gltf, spec) {
   }
 
   const normalizedHolder = new THREE.Group();
-  orientGroup.scale.setScalar(scale);
-  orientGroup.updateMatrixWorld(true);
 
   // Hide any oversized Sketchfab studio floor / backdrop mesh (> 6.8m after true car scaling) & compute tight car bounds
   const carBox = new THREE.Box3();
   const meshBox = new THREE.Box3();
   const meshSize = new THREE.Vector3();
-  orientGroup.traverse((child) => {
-    if (!child.isMesh) return;
-    meshBox.setFromObject(child);
-    meshBox.getSize(meshSize);
-    if (meshSize.x > 6.8 || meshSize.z > 6.8) {
-      child.visible = false;
-      return;
-    }
-    carBox.union(meshBox);
-  });
+  const measureCar = () => {
+    orientGroup.scale.setScalar(scale);
+    orientGroup.updateMatrixWorld(true);
+    carBox.makeEmpty();
+    orientGroup.traverse((child) => {
+      if (!child.isMesh) return;
+      meshBox.setFromObject(child);
+      meshBox.getSize(meshSize);
+      child.userData.authoredVisible ??= child.visible;
+      const isBackdrop = meshSize.x > 6.8 || meshSize.z > 6.8 || spec.hideMeshes?.some((h) => child.name.startsWith(h));
+      child.visible = child.userData.authoredVisible && !isBackdrop;
+      if (!isBackdrop) carBox.union(meshBox);
+    });
+  };
+  measureCar();
+  // Wheel-node spans are unreliable when wheel pivots are offset; trust the real body length instead
+  const bodyLength = carBox.isEmpty() ? 0 : carBox.max.x - carBox.min.x;
+  if (bodyLength > 0.1 && Math.abs(bodyLength / spec.lengthMeters - 1) > 0.2) {
+    scale *= spec.lengthMeters / bodyLength;
+    measureCar();
+  }
 
   if (carBox.isEmpty()) {
     carBox.setFromObject(orientGroup);

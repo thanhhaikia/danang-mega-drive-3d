@@ -1,0 +1,78 @@
+{
+  "available": [
+    "bmw_g05",
+    "bmw_g20",
+    "bmw_g60",
+    "kia",
+    "kia_carens",
+    "kia_carnival",
+    "kia_k200",
+    "kia_k3",
+    "kia_morning",
+    "kia_seltos",
+    "kia_sonet",
+    "kia_sorento",
+    "kia_sorento_pe",
+    "kia_sportage",
+    "mazda3",
+    "mazda_cx3",
+    "mazda_cx5",
+    "peugeot_2008",
+    "peugeot_3008",
+    "peugeot_408",
+    "peugeot_5008",
+    "vf3",
+    "vf9"
+  ],
+  "overrides": {
+    "bmw_g20": {
+      "paint": [
+        "kuzov_main_color"
+      ]
+    },
+    "mazda3": {
+      "paint": [
+        "machine_gray_metallic"
+      ]
+    },
+    "kia": {
+      "yawDeg": 180
+    },
+    "kia_morning": {
+      "yawDeg": 180,
+      "hide": [
+        "Ext_Picanto_Base_Interior_Boot_Animated_"
+      ]
+    },
+    "kia_sonet": {
+      "yawDeg": 180
+    },
+    "kia_sportage": {
+      "hide": [
+        "Object_51"
+      ]
+    },
+    "vf9": {
+      "hide": [
+        "Cylinder_plastic_0",
+        "Cylinder_Car_Paint002_0",
+        "Plane040_glass_0"
+      ]
+    },
+    "peugeot_3008": {
+      "hide": [
+        "wheel002_Material001_0"
+      ],
+      "yawDeg": -34
+    },
+    "kia_sorento": {
+      "yawDeg": 180
+    },
+    "kia_sorento_pe": {
+      "yawDeg": 180
+    },
+    "bmw_g60": {
+      "yawDeg": 180
+    }
+  }
+}

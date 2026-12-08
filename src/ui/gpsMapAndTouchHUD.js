@@ -327,6 +327,7 @@ export class GpsMapAndTouchHUD {
       .car-card.selected { border: 2px solid #facc15; background: rgba(30, 41, 59, 0.95); }
       .car-brand-tag { font-size: 10px; font-weight: 800; color: #38bdf8; letter-spacing: 0.6px; }
       .car-name-title { font-size: 15px; font-weight: 800; color: #f8fafc; margin-top: 2px; }
+      .car-filter-bar { display: flex; flex-wrap: wrap; gap: 6px; }
       .car-specs-row { display: flex; justify-content: space-between; font-size: 11px; color: #fcd34d; font-weight: 700; }
 
       .touch-controls { position: absolute; inset: 0; pointer-events: none; display: none; }
@@ -370,9 +371,9 @@ export class GpsMapAndTouchHUD {
 
     const carCardsHtml = CAR_BRANDS.map(
       (c) => `
-      <div class="car-card ${c.id === this.selectedBrandId ? 'selected' : ''}" data-select-car="${c.id}">
+      <div class="car-card ${c.id === this.selectedBrandId ? 'selected' : ''}" data-select-car="${c.id}" data-car-group="${c.group}">
         <div>
-          <div class="car-brand-tag">${c.badge}</div>
+          <div class="car-brand-tag">${c.code ? `MÃ ${c.code} • ` : ''}${c.badge}</div>
           <div class="car-name-title">${c.name}</div>
           <div class="region-desc">${c.desc}</div>
         </div>
@@ -386,6 +387,11 @@ export class GpsMapAndTouchHUD {
       </div>
     `
     ).join('');
+
+    const carGroups = ['Tất cả', ...new Set(CAR_BRANDS.map((c) => c.group))];
+    const carFilterHtml = carGroups
+      .map((g, i) => `<button class="hud-btn ${i === 0 ? 'active' : ''}" data-car-filter="${g}">${g}</button>`)
+      .join('');
 
     this.root.innerHTML = `
       <div class="top-left-stack">
@@ -407,7 +413,7 @@ export class GpsMapAndTouchHUD {
 
         <div id="help-card" class="hud-panel help-card hud-interactive">
           <div style="font-weight:800; color:#38bdf8; margin-bottom:4px;">ĐÀ NẴNG – QL1A 3D STREET VIEW & XE THỰC TẾ</div>
-          <div><kbd>V</kbd> Chọn xe: <b>BMW, Mercedes, Mazda, Kia, SH, Lead, Vespa, VinFast</b></div>
+          <div><kbd>V</kbd> Chọn xe: <b>BMW, Mazda, Kia, Peugeot, VinFast VF, xe máy, xe tải</b></div>
           <div><kbd>M</kbd> Bản đồ Google Vệ Tinh & Dịch chuyển (có <b>8. QL1A Núi Thành</b>)</div>
           <div><kbd>W A S D</kbd> Lái · <kbd>Space</kbd> Drift · <kbd>Shift</kbd> Nitro · <kbd>P</kbd> Màu sơn</div>
           <div><kbd>B</kbd> Quay Cầu Sông Hàn · <kbd>F</kbd> Lửa Rồng · <kbd>G</kbd> Phun Nước · <kbd>C</kbd> Cam</div>
@@ -474,10 +480,11 @@ export class GpsMapAndTouchHUD {
           <div style="display:flex; justify-content:space-between; align-items:center;">
             <div>
               <div style="font-size:17px; font-weight:900; color:#facc15;">SHOWROOM Ô TÔ & XE MÁY 3D THỰC TẾ</div>
-              <div style="font-size:12px; color:#94a3b8;">Ô tô (BMW, Mercedes, Mazda, Kia, Ferrari) & Xe máy Việt Nam (Honda SH, Honda Lead, Vespa, Xe máy điện VinFast)</div>
+              <div style="font-size:12px; color:#94a3b8;">Ô tô BMW, Mazda, Kia, Peugeot, ô tô điện VinFast VF 3–VF 9, Mercedes, Ferrari, xe tải K200 & xe máy Việt Nam</div>
             </div>
             <button id="btn-close-car" class="hud-btn">Đóng (V)</button>
           </div>
+          <div class="car-filter-bar">${carFilterHtml}</div>
           <div id="car-grid" class="car-grid">${carCardsHtml}</div>
         </div>
       </div>
@@ -548,6 +555,17 @@ export class GpsMapAndTouchHUD {
     this.els.btnCar.addEventListener('click', () => this.toggleCarModal());
     this.els.carModelChip.addEventListener('click', () => this.toggleCarModal());
     this.els.btnCloseCar.addEventListener('click', () => this.toggleCarModal(false));
+
+    const filterBtns = this.root.querySelectorAll('[data-car-filter]');
+    filterBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const g = btn.getAttribute('data-car-filter');
+        filterBtns.forEach((b) => b.classList.toggle('active', b === btn));
+        this.root.querySelectorAll('[data-car-group]').forEach((card) => {
+          card.style.display = g === 'Tất cả' || card.getAttribute('data-car-group') === g ? '' : 'none';
+        });
+      });
+    });
 
     this.root.querySelectorAll('[data-select-car]').forEach((card) => {
       card.addEventListener('click', () => {

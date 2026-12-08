@@ -16,6 +16,7 @@ import {
   optimizeCarHolder,
   CAR_BRANDS,
   loadCarGltf,
+  loadCarModelForSpec,
 } from '../vehicle/carCatalog.js';
 
 // Real Đà Nẵng GPS traffic loops + QL1A Núi Thành two-way highway corridor
@@ -525,7 +526,7 @@ function getSharedCarGeometries() {
   };
 }
 
-function createVehicleMesh(kind, colorHex, index = 0) {
+export function createVehicleMesh(kind, colorHex, index = 0) {
   const group = new THREE.Group();
 
   // 1. Realistic 3D Vietnamese Scooters (Honda SH, Honda Lead, Vespa, VinFast Electric + Shipper Scooter GLB)
@@ -709,7 +710,7 @@ function createVehicleMesh(kind, colorHex, index = 0) {
       haz.position.set(1.7, 2.45, 0);
       group.add(haz);
     }
-    return { group, hazardMat };
+    return { group, hazardMat, paintMat: cabMat };
   }
 
   // 4. Realistic 3D Cars, Đà Nẵng Taxis, and Authentic Raycast-Clamped Vietnamese CSGT Police Cruisers!
@@ -908,17 +909,13 @@ function createVehicleMesh(kind, colorHex, index = 0) {
   }
 
   // Civilian 3D Cars & Đà Nẵng Taxis (NO capsule poking through closed roof!)
-  const glbBrandIds = ['kia', 'mazda', 'bmw'];
-  const chosenBrand = CAR_BRANDS.find((b) => b.id === glbBrandIds[index % glbBrandIds.length]);
+  const civilianIds = ['kia', 'vf8', 'mazda', 'kia_morning', 'bmw', 'vf5', 'mazda_cx5', 'vf3', 'kia_seltos', 'vf6'];
+  const chosenBrand = CAR_BRANDS.find((b) => b.id === civilianIds[index % civilianIds.length]);
   if (chosenBrand) {
-    const aiCarSpec = {
-      ...chosenBrand,
-      defaultColor: colorHex,
-      groundOffsetY: 0.02,
-    };
-    loadCarGltf(aiCarSpec.url)
-      .then((gltf) => {
-        const built = optimizeCarHolder(buildNormalizedCarInstance(gltf, aiCarSpec), `${aiCarSpec.url}|ai`);
+    loadCarModelForSpec(chosenBrand)
+      .then(({ gltf, spec: modelSpec }) => {
+        const aiCarSpec = { ...modelSpec, defaultColor: colorHex, groundOffsetY: 0.02 };
+        const built = optimizeCarHolder(buildNormalizedCarInstance(gltf, aiCarSpec), `${chosenBrand.id}|ai`);
         group.remove(fallbackCarHolder);
         group.add(built.holder);
 
