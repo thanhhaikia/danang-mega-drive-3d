@@ -110,6 +110,10 @@ export function applyWorldSpaceUv(material, metersPerTile = 4, flow = null) {
     const mainIdx = shader.fragmentShader.indexOf('void main() {');
     const head = shader.fragmentShader.slice(0, mainIdx);
     let body = shader.fragmentShader.slice(mainIdx + 'void main() {'.length);
+    // Chunks are still `#include`s at this point; expand the sampling ones so their UVs can be swapped
+    for (const chunk of ['map_fragment', 'roughnessmap_fragment', 'normal_fragment_begin', 'normal_fragment_maps']) {
+      body = body.replace(`#include <${chunk}>`, THREE.ShaderChunk[chunk]);
+    }
     body = body.replace(/vMapUv|vNormalMapUv|vRoughnessMapUv/g, 'rWorldUv');
     shader.fragmentShader =
       head +
