@@ -50,7 +50,7 @@ export const REGIONS = [
     shortName: '3. Biển Mỹ Khê',
     color: '#22d3ee',
     center: { x: 1960, z: -320 },
-    spawn: { x: 1895, y: 1.1, z: -420, yaw: 0.235 }, // nose square to the shoreline, sea ahead
+    spawn: { x: 1907, y: 1.1, z: -420, yaw: 0.235 }, // nose square to the shoreline, sea ahead
     desc: 'Cung đường biển Võ Nguyên Giáp chạy dọc dãy cao ốc Wyndham Soleil, Mường Thanh, Nobu.',
   },
   {
