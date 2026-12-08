@@ -242,7 +242,8 @@ let lastHudState = null;
 
 /** One game tick without rendering: input, AI, physics. */
 function simulate(rawDt, input) {
-  const dt = rawDt * playerCar.slowMoScale;
+  // world.step runs at most two 1/60 s substeps, so game time may not run ahead of that
+  const dt = Math.min(rawDt, 2 / 60) * playerCar.slowMoScale;
   elapsed += dt;
   realismUniforms.uRealTime.value = elapsed;
 
