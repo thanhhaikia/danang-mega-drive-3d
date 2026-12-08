@@ -13,6 +13,7 @@ import {
 } from '../vehicle/vietnamScooters.js';
 import {
   buildNormalizedCarInstance,
+  optimizeCarHolder,
   CAR_BRANDS,
   loadCarGltf,
 } from '../vehicle/carCatalog.js';
@@ -885,7 +886,10 @@ function createVehicleMesh(kind, colorHex, index = 0) {
       };
       loadCarGltf(csgtSuvSpec.url)
         .then((gltf) => {
-          const built = buildNormalizedCarInstance(gltf, csgtSuvSpec);
+          const built = optimizeCarHolder(
+            buildNormalizedCarInstance(gltf, csgtSuvSpec),
+            `${csgtSuvSpec.url}|police`
+          );
           group.remove(fallbackCarHolder);
           group.add(built.holder);
           const { lightRefs } = attachRaycastClampedCsgtKit(group, built.holder, index, false);
@@ -914,7 +918,7 @@ function createVehicleMesh(kind, colorHex, index = 0) {
     };
     loadCarGltf(aiCarSpec.url)
       .then((gltf) => {
-        const built = buildNormalizedCarInstance(gltf, aiCarSpec);
+        const built = optimizeCarHolder(buildNormalizedCarInstance(gltf, aiCarSpec), `${aiCarSpec.url}|ai`);
         group.remove(fallbackCarHolder);
         group.add(built.holder);
 
@@ -1517,8 +1521,11 @@ export class TrafficAndPoliceSystem {
 
     const hazardBlink = Math.sin(elapsed * 7) > 0;
 
+    const trafficDrawDist = this.qualityProfile === 'high' ? 460 : 280;
     for (const u of this.trafficPool) {
       if (!u.active) continue;
+      u.mesh.visible =
+        Math.hypot(u.body.position.x - pPos.x, u.body.position.z - pPos.z) < trafficDrawDist;
 
       if (u.hazardMat) {
         u.hazardMat.color.setHex(hazardBlink ? 0xf59e0b : 0x78350f);

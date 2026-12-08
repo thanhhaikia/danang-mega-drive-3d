@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { getPbrMaps, applyWorldSpaceUv } from '../render/realism.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { COLLISION_GROUPS, createNeonSignTexture } from './mergedMapBuilder.js';
 import { loadCarGltf } from '../vehicle/carCatalog.js';
@@ -345,6 +346,8 @@ export class VietnamStreetscape {
     this.group = mapBuilder.horizonGroup;
 
     this.skyDome = null;
+    this.hasHdriSky = false;
+    this.treeCells = [];
     this.trafficLights = [];
     this.pedestrians = [];
     this.glowTex = createLightGlowTexture();
@@ -372,13 +375,22 @@ export class VietnamStreetscape {
   }
 
   _buildAvenueMarkingsMediansAndLamps() {
-    const concreteMat = new THREE.MeshStandardMaterial({ color: 0x9ca3af, roughness: 0.85 });
+    const concreteMat = applyWorldSpaceUv(
+      new THREE.MeshStandardMaterial({ ...getPbrMaps('concrete'), color: 0xd4d4d4, roughness: 1.0 }),
+      2.5
+    );
     const hazardTipMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.6 });
     const poleMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.72, roughness: 0.32 });
     const lampBulbMat = new THREE.MeshBasicMaterial({ color: 0xfef3c7 });
     const dashMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
-    const shrubMat = new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.82 });
-    const bougainvilleaMat = new THREE.MeshStandardMaterial({ color: 0xdb2777, roughness: 0.72 });
+    const shrubMat = applyWorldSpaceUv(
+      new THREE.MeshStandardMaterial({ ...getPbrMaps('ground'), color: 0x4f8a3a, roughness: 1.0 }),
+      0.9
+    );
+    const bougainvilleaMat = applyWorldSpaceUv(
+      new THREE.MeshStandardMaterial({ ...getPbrMaps('ground'), color: 0xf0509a, roughness: 1.0 }),
+      0.7
+    );
 
     const corridors = [
       { x0: -1420, z0: 50, x1: -385, z1: 9, halfRoadW: 13 },
@@ -393,7 +405,10 @@ export class VietnamStreetscape {
     qlRoad.receiveShadow = true;
     this.group.add(qlRoad);
 
-    const grassVergeMat = new THREE.MeshStandardMaterial({ color: 0x3f6212, roughness: 0.94 });
+    const grassVergeMat = applyWorldSpaceUv(
+      new THREE.MeshStandardMaterial({ ...getPbrMaps('ground'), color: 0xc8d8b0, roughness: 1.0 }),
+      5
+    );
     for (const side of [-1, 1]) {
       const grass = new THREE.Mesh(new THREE.PlaneGeometry(1380, 95), grassVergeMat);
       grass.rotation.x = -Math.PI / 2;
@@ -805,22 +820,37 @@ export class VietnamStreetscape {
         const rawH = Math.max(0.1, geo.boundingBox.max.y - minY);
         geo.translate(0, -minY, 0);
 
-        const instBanyan = new THREE.InstancedMesh(geo, banyanMesh.material, treeCoords.length);
-        instBanyan.castShadow = true;
-        instBanyan.receiveShadow = true;
-
-        treeCoords.forEach(([tx, tz, sc], idx) => {
-          const targetHeight = (6.2 + (idx % 3) * 0.7) * sc;
-          const sFactor = targetHeight / rawH;
-          dummy.position.set(tx, 0, tz);
-          dummy.rotation.set(0, (idx * 2.39996) % (Math.PI * 2), 0);
-          dummy.scale.set(sFactor, sFactor, sFactor);
-          dummy.updateMatrix();
-          instBanyan.setMatrixAt(idx, dummy.matrix);
+        // Split into ~300 m cells so frustum + distance culling skip far trees (was one 3M-tri draw)
+        const cells = new Map();
+        treeCoords.forEach((tc, idx) => {
+          const key = `${Math.floor(tc[0] / 300)},${Math.floor(tc[1] / 300)}`;
+          if (!cells.has(key)) cells.set(key, []);
+          cells.get(key).push([tc, idx]);
         });
-        instBanyan.instanceMatrix.needsUpdate = true;
-
-        this.group.add(instBanyan);
+        for (const list of cells.values()) {
+          const inst = new THREE.InstancedMesh(geo, banyanMesh.material, list.length);
+          inst.castShadow = true;
+          inst.receiveShadow = true;
+          let cx = 0;
+          let cz = 0;
+          list.forEach(([[tx, tz, sc], idx], k) => {
+            const targetHeight = (6.2 + (idx % 3) * 0.7) * sc;
+            const sFactor = targetHeight / rawH;
+            dummy.position.set(tx, 0, tz);
+            dummy.rotation.set(0, (idx * 2.39996) % (Math.PI * 2), 0);
+            dummy.scale.set(sFactor, sFactor, sFactor);
+            dummy.updateMatrix();
+            inst.setMatrixAt(k, dummy.matrix);
+            cx += tx / list.length;
+            cz += tz / list.length;
+          });
+          inst.instanceMatrix.needsUpdate = true;
+          inst.computeBoundingSphere();
+          inst.userData.cx = cx;
+          inst.userData.cz = cz;
+          this.group.add(inst);
+          this.treeCells.push(inst);
+        }
         this.group.remove(fallbackTreeGroup);
       })
       .catch(() => {});
@@ -1332,7 +1362,7 @@ export class VietnamStreetscape {
 
   update(dt, elapsed, atmosphere, playerPos = null) {
     if (this.skyDome) {
-      this.skyDome.visible = atmosphere === 'day';
+      this.skyDome.visible = atmosphere === 'day' && !this.hasHdriSky;
       if (playerPos) {
         this.skyDome.position.set(playerPos.x, 0, playerPos.z);
       }
@@ -1379,6 +1409,12 @@ export class VietnamStreetscape {
         tl.lastSecondKey = cdKey;
         drawCountdownCanvas(tl.cdCtx, secLeft, hexStr);
         tl.cdTex.needsUpdate = true;
+      }
+    }
+
+    if (playerPos) {
+      for (const cell of this.treeCells) {
+        cell.visible = Math.hypot(cell.userData.cx - playerPos.x, cell.userData.cz - playerPos.z) < 750;
       }
     }
 

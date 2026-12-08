@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { HdriEnvironment, PostFx, realismUniforms } from './render/realism.js';
 import { MergedMapBuilder, REGIONS } from './world/mergedMapBuilder.js';
 import { LandmarksAndDams } from './world/landmarksAndDams.js';
 import { VietnamStreetscape } from './world/vietnamStreetscape.js';
@@ -27,6 +28,8 @@ scene.environmentIntensity = 1.15;
 pmremGenerator.dispose();
 
 const camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.35, 2200);
+const hdriEnv = new HdriEnvironment(renderer, scene);
+const postFx = new PostFx(renderer, scene, camera);
 
 const world = new CANNON.World({
   gravity: new CANNON.Vec3(0, -18, 0),
@@ -98,7 +101,7 @@ const hud = new GpsMapAndTouchHUD({
   onQualityChange: (profile) => applyQualityProfile(profile),
   onAtmosphereChange: (mode) => {
     mapBuilder.setAtmosphere(mode);
-    scene.environmentIntensity = mode === 'day' ? 1.15 : mode === 'sunset' ? 1.2 : 0.88;
+    applyRealisticAtmosphere(mode);
     rainPoints.visible = mode === 'night' && currentQuality === 'high';
   },
   onCyclePaint: () => {
@@ -161,6 +164,15 @@ const hud = new GpsMapAndTouchHUD({
   },
 });
 
+function applyRealisticAtmosphere(mode) {
+  hdriEnv.setAtmosphere(mode);
+  postFx.setAtmosphere(mode);
+  streetscape.hasHdriSky = hdriEnv.ready;
+}
+hdriEnv.onApplied = () => {
+  streetscape.hasHdriSky = true;
+};
+
 let currentQuality = hud.qualityProfile;
 function applyQualityProfile(profile) {
   currentQuality = profile;
@@ -172,8 +184,11 @@ function applyQualityProfile(profile) {
   trafficSystem.setQualityProfile(profile);
   mapBuilder.updateChunks(playerCar.chassisBody.position);
   rainPoints.visible = high && mapBuilder.atmosphere === 'night';
+  postFx.enabled = high;
+  postFx.setSize(window.innerWidth, window.innerHeight);
 }
 applyQualityProfile(currentQuality);
+applyRealisticAtmosphere(mapBuilder.atmosphere || 'day');
 
 landmarks.onDragonFireCallback = () => audio.playDragonFire();
 landmarks.onTollSmash = () => trafficSystem.triggerTollSmashWanted();
@@ -225,6 +240,7 @@ function animate(now) {
   lastTime = now;
   const dt = rawDt * playerCar.slowMoScale;
   elapsed += dt;
+  realismUniforms.uRealTime.value = elapsed;
 
   const input = hud.getInput();
   const pPos = playerCar.chassisBody.position;
@@ -324,8 +340,12 @@ function animate(now) {
     gisRoads: mapBuilder.gisData ? mapBuilder.gisData.roads : null,
   });
 
-  renderer.render(scene, camera);
+  postFx.render(rawDt);
 }
 
 hud.showBanner('ĐƯỜNG PHỐ 3D THỰC TẾ: NHẤN V CHỌN Ô TÔ / XE MÁY (SH, LEAD, VESPA, VINFAST) • NHẤN M ĐẾN QL1A NÚI THÀNH', '#facc15');
 requestAnimationFrame(animate);
+
+if (import.meta.env.DEV) {
+  window.__game = { renderer, scene, camera, world, playerCar, trafficSystem, mapBuilder, streetscape, hud, hdriEnv, postFx };
+}

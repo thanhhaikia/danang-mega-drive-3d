@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 export const CAR_BRANDS = [
   {
@@ -238,11 +239,134 @@ export function loadCarGltf(url) {
     gltfCache.set(
       url,
       new Promise((resolve, reject) => {
-        loader.load(url, resolve, undefined, reject);
+        loader.load(
+          url,
+          (gltf) => {
+            stripEmbeddedLights(gltf.scene);
+            resolve(gltf);
+          },
+          undefined,
+          reject
+        );
       })
     );
   }
   return gltfCache.get(url);
+}
+
+// Sketchfab exports often ship studio Spot/Point lights; cloned per car they explode shader cost.
+function stripEmbeddedLights(root) {
+  const lights = [];
+  root.traverse((o) => {
+    if (o.isLight) lights.push(o);
+  });
+  for (const l of lights) l.parent?.remove(l);
+}
+
+const mergedGeometryCache = new Map();
+
+function prepareForMerge(geo, matrix, needsColor) {
+  const src = geo.index ? geo : geo.clone().setIndex([...Array(geo.attributes.position.count).keys()]);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', src.attributes.position.clone());
+  if (src.attributes.normal) g.setAttribute('normal', src.attributes.normal.clone());
+  else {
+    g.computeVertexNormals();
+  }
+  const count = src.attributes.position.count;
+  g.setAttribute(
+    'uv',
+    src.attributes.uv ? src.attributes.uv.clone() : new THREE.BufferAttribute(new Float32Array(count * 2), 2)
+  );
+  if (needsColor) {
+    const c = src.attributes.color;
+    if (c && c.itemSize === 3) g.setAttribute('color', c.clone());
+    else {
+      const arr = new Float32Array(count * 3).fill(1);
+      g.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+    }
+  }
+  for (const key of Object.keys(g.attributes)) {
+    const a = g.attributes[key];
+    if (a.normalized || !(a.array instanceof Float32Array)) {
+      const f = new Float32Array(a.count * a.itemSize);
+      for (let i = 0; i < a.count; i++) {
+        for (let k = 0; k < a.itemSize; k++) f[i * a.itemSize + k] = a.getComponent(i, k);
+      }
+      g.setAttribute(key, new THREE.BufferAttribute(f, a.itemSize));
+    }
+  }
+  g.setIndex(Array.from(src.index.array));
+  g.applyMatrix4(matrix);
+  return g;
+}
+
+/**
+ * Collapses a normalized car (often 200-1200 Sketchfab sub-meshes) into one mesh per material.
+ * Geometry is cached per `cacheKey` so every AI clone shares GPU buffers; drops draw calls ~50x.
+ * Only for AI traffic/police (the player car keeps its node hierarchy for wheel lookups).
+ */
+export function optimizeCarHolder(built, cacheKey) {
+  const { holder, paintMaterials } = built;
+  holder.updateMatrixWorld(true);
+  const inv = holder.matrixWorld.clone().invert();
+  const buckets = new Map();
+  const keep = [];
+  holder.traverse((o) => {
+    if (!o.isMesh || o.isSkinnedMesh) return;
+    if (!o.visible || Array.isArray(o.material)) {
+      if (o.visible) keep.push(o);
+      return;
+    }
+    const m = o.material;
+    const paintIdx = paintMaterials.indexOf(m);
+    const key = paintIdx >= 0 ? `paint:${m.name}` : m.uuid;
+    if (!buckets.has(key)) buckets.set(key, { material: m, meshes: [] });
+    buckets.get(key).meshes.push(o);
+  });
+
+  let cached = mergedGeometryCache.get(cacheKey);
+  if (!cached) {
+    cached = new Map();
+    const rel = new THREE.Matrix4();
+    for (const [key, b] of buckets) {
+      const geos = b.meshes.map((o) => {
+        rel.multiplyMatrices(inv, o.matrixWorld);
+        return prepareForMerge(o.geometry, rel, !!b.material.vertexColors);
+      });
+      const merged = mergeGeometries(geos, false);
+      geos.forEach((g) => g.dispose());
+      if (merged) {
+        merged.computeBoundingSphere();
+        cached.set(key, merged);
+      }
+    }
+    mergedGeometryCache.set(cacheKey, cached);
+  }
+
+  const optimized = new THREE.Group();
+  for (const [key, b] of buckets) {
+    const geo = cached.get(key);
+    if (!geo) {
+      b.meshes.forEach((o) => keep.push(o));
+      continue;
+    }
+    const mesh = new THREE.Mesh(geo, b.material);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    optimized.add(mesh);
+  }
+  const rel = new THREE.Matrix4();
+  for (const o of keep) {
+    rel.multiplyMatrices(inv, o.matrixWorld);
+    const clone = new THREE.Mesh(o.geometry, o.material);
+    clone.applyMatrix4(rel);
+    clone.castShadow = true;
+    optimized.add(clone);
+  }
+  const out = new THREE.Group();
+  out.add(optimized);
+  return { ...built, holder: out };
 }
 
 /**
