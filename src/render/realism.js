@@ -222,10 +222,12 @@ export class PostFx {
     this.scene = scene;
     this.camera = camera;
     this.enabled = false;
+    const ext = renderer.extensions;
+    const floatTargets = ext.has('EXT_color_buffer_float') || ext.has('EXT_color_buffer_half_float');
     const size = renderer.getDrawingBufferSize(new THREE.Vector2());
     const target = new THREE.WebGLRenderTarget(size.x, size.y, {
-      type: THREE.HalfFloatType,
-      samples: 4,
+      type: floatTargets ? THREE.HalfFloatType : THREE.UnsignedByteType,
+      samples: floatTargets ? 4 : 0,
     });
     this.composer = new EffectComposer(renderer, target);
     this.composer.addPass(new RenderPass(scene, camera));
