@@ -1,4 +1,7 @@
 import * as THREE from 'three';
+import { RealRoadNetwork, SYNTHETIC_ROADS } from './realRoadNetwork.js';
+import { RealRowHouses } from './realRowHouses.js';
+import { ProximityColliders } from './proximityColliders.js';
 import { getPbrMaps, getWaterNormalMap, applyWorldSpaceUv, applyGroundDetail } from '../render/realism.js';
 import * as CANNON from 'cannon-es';
 
@@ -440,6 +443,8 @@ export class MergedMapBuilder {
     this.satelliteCanvas = null;
     this.satelliteReady = false;
     this.gisData = null;
+    this.roadNetwork = null;
+    this._roadNetworkListeners = [];
 
     this.hemiLight = null;
     this.sunLight = null;
@@ -458,6 +463,12 @@ export class MergedMapBuilder {
     this._loadRealOsmGisGeometry();
   }
 
+  /** Runs `cb(roadNetwork)` once the OSM street network has been built. */
+  onRoadNetwork(cb) {
+    if (this.roadNetwork) cb(this.roadNetwork);
+    else this._roadNetworkListeners.push(cb);
+  }
+
   getChunkGroup(x, z) {
     const cx = Math.floor(x / 900);
     const cz = Math.floor(z / 900);
@@ -469,6 +480,28 @@ export class MergedMapBuilder {
       this.chunks.set(key, g);
     }
     return this.chunks.get(key);
+  }
+
+  /** Kerbs, medians, guardrails, row houses, trunks and poles become solid around the player. */
+  _buildStreetColliders() {
+    const col = new ProximityColliders(this.world, this.groundMaterial);
+    const net = this.roadNetwork;
+    for (const [x, z, yaw, hx, hy, hz, isWall] of net.slabs) {
+      col.add(x, z, yaw, hx, hy, hz, isWall ? COLLISION_GROUPS.WALL : COLLISION_GROUPS.GROUND);
+    }
+    for (const lot of this.rowHouses.lots) {
+      const x = lot.ax + lot.tx * lot.w * 0.5 + lot.ox * lot.d * 0.5;
+      const z = lot.az + lot.tz * lot.w * 0.5 + lot.oz * lot.d * 0.5;
+      col.add(x, z, Math.atan2(-lot.tz, lot.tx), lot.w * 0.5, lot.h * 0.5, lot.d * 0.5, COLLISION_GROUPS.WALL);
+    }
+    const TRUNK = { street: 0.2, small: 0.12, median: 0.09 };
+    for (const t of net.treeSpots) col.add(t.x, t.z, 0, TRUNK[t.kind], 1.6, TRUNK[t.kind], COLLISION_GROUPS.WALL);
+    for (const l of net.lampSpots) col.add(l.x, l.z, 0, 0.1, 3, 0.1, COLLISION_GROUPS.WALL);
+    for (const run of net.poleRuns) {
+      for (const [x, z] of run) col.add(x, z, 0, 0.16, 4, 0.16, COLLISION_GROUPS.WALL);
+    }
+    for (const sg of net.signSpots) col.add(sg.x, sg.z, 0, 0.05, 1.3, 0.05, COLLISION_GROUPS.WALL);
+    this.streetColliders = col;
   }
 
   addStaticBox(x, y, z, hx, hy, hz, group = COLLISION_GROUPS.GROUND, rotZ = 0, rotY = 0) {
@@ -509,16 +542,16 @@ export class MergedMapBuilder {
   }
 
   _buildMaterials() {
-    // Real scanned CC0 asphalt (ambientCG) projected in world space: ~6 m per tile on every road/apron
+    // Fine-grained CC0 asphalt (Poly Haven clean_asphalt) projected in world space, 4 m per tile
     this.roadMat = new THREE.MeshStandardMaterial({
-      ...getPbrMaps('asphalt'),
-      color: 0x4d4d4d,
+      ...getPbrMaps('roadasphalt'),
+      color: 0xd8d8d8,
       roughness: 1.0,
       metalness: 0.0,
-      normalScale: new THREE.Vector2(0.45, 0.45),
+      normalScale: new THREE.Vector2(0.6, 0.6),
       envMapIntensity: 0.35,
     });
-    applyWorldSpaceUv(this.roadMat, 6);
+    applyWorldSpaceUv(this.roadMat, 4);
 
     this.buildingMat = new THREE.MeshStandardMaterial({
       map: this.textures.facadeMap,
@@ -713,84 +746,18 @@ export class MergedMapBuilder {
       const res = await fetch('/gis/danang_real_gis.json');
       const gis = await res.json();
       this.gisData = gis;
-      this._buildMergedRealRoads(gis.roads);
+      this.roadNetwork = new RealRoadNetwork(this, gis.roads.concat(SYNTHETIC_ROADS));
+      for (const cb of this._roadNetworkListeners) cb(this.roadNetwork);
       this._buildMergedRealBuildings(gis.buildings);
+      this.rowHouses = new RealRowHouses(
+        this,
+        this.roadNetwork,
+        gis.buildings,
+        REGIONS.map((r) => r.spawn)
+      );
+      this._buildStreetColliders();
     } catch (err) {
       console.warn('Real OSM GIS load warning:', err);
-    }
-  }
-
-  _buildMergedRealRoads(roads) {
-    const pos = [];
-    const norm = [];
-    const uvs = [];
-    const linePos = [];
-
-    for (const r of roads) {
-      if (r.b) continue; // Bridges are built as 3D elevated decks in LandmarksAndDams!
-      const pts = r.p;
-      const halfW = r.w * 0.5;
-      const isMajor = r.t === 'trunk' || r.t === 'primary';
-      let distAcc = 0;
-
-      for (let i = 0; i < pts.length - 1; i++) {
-        const [x0, z0] = pts[i];
-        const [x1, z1] = pts[i + 1];
-        const dx = x1 - x0;
-        const dz = z1 - z0;
-        const segLen = Math.hypot(dx, dz);
-        if (segLen < 0.3) continue;
-
-        const nx = -dz / segLen;
-        const nz = dx / segLen;
-        const y = isMajor ? 0.055 : 0.042;
-
-        const ax = x0 + nx * halfW;
-        const az = z0 + nz * halfW;
-        const bx = x0 - nx * halfW;
-        const bz = z0 - nz * halfW;
-        const cx = x1 + nx * halfW;
-        const cz = z1 + nz * halfW;
-        const ex = x1 - nx * halfW;
-        const ez = z1 - nz * halfW;
-
-        pos.push(ax, y, az, bx, y, bz, cx, y, cz, bx, y, bz, ex, y, ez, cx, y, cz);
-        for (let k = 0; k < 6; k++) norm.push(0, 1, 0);
-
-        const v0 = distAcc / 14;
-        const v1 = (distAcc + segLen) / 14;
-        uvs.push(0, v0, 1, v0, 0, v1, 1, v0, 1, v1, 0, v1);
-        distAcc += segLen;
-
-        if (isMajor && segLen > 6) {
-          const lw = 0.18;
-          linePos.push(
-            x0 + nx * lw, y + 0.015, z0 + nz * lw,
-            x0 - nx * lw, y + 0.015, z0 - nz * lw,
-            x1 + nx * lw, y + 0.015, z1 + nz * lw,
-            x0 - nx * lw, y + 0.015, z0 - nz * lw,
-            x1 - nx * lw, y + 0.015, z1 - nz * lw,
-            x1 + nx * lw, y + 0.015, z1 + nz * lw
-          );
-        }
-      }
-    }
-
-    if (pos.length > 0) {
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-      geo.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
-      geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-      const mesh = new THREE.Mesh(geo, this.roadMat);
-      mesh.receiveShadow = true;
-      this.horizonGroup.add(mesh);
-    }
-
-    if (linePos.length > 0) {
-      const lGeo = new THREE.BufferGeometry();
-      lGeo.setAttribute('position', new THREE.Float32BufferAttribute(linePos, 3));
-      const lMesh = new THREE.Mesh(lGeo, new THREE.MeshBasicMaterial({ color: 0xfacc15 }));
-      this.horizonGroup.add(lMesh);
     }
   }
 
@@ -1115,6 +1082,7 @@ export class MergedMapBuilder {
 
   update(dt, elapsed, playerPos) {
     if (playerPos) {
+      this.streetColliders?.update(playerPos);
       this.sunLight.target.position.set(playerPos.x, 0, playerPos.z);
       if (this.atmosphere === 'day') {
         this.sunLight.position.set(playerPos.x + 180, 310, playerPos.z - 150);

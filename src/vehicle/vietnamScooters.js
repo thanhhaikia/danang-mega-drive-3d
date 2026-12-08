@@ -1,5 +1,98 @@
 import * as THREE from 'three';
+import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { loadCarGltf } from './carCatalog.js';
+
+const RIDER_MODELS = ['man_1', 'woman_1', 'man_2', 'woman_2', 'man_3', 'woman_3', 'man_4', 'woman_4'];
+const _v0 = new THREE.Vector3();
+const _v1 = new THREE.Vector3();
+const _q0 = new THREE.Quaternion();
+const _q1 = new THREE.Quaternion();
+
+/** Turns `bone` so it points from its own joint at `target` (world space). */
+function aimBone(bone, child, target) {
+  bone.updateWorldMatrix(true, true);
+  const from = bone.getWorldPosition(_v0);
+  const cur = child.getWorldPosition(_v1).sub(from).normalize();
+  const want = target.clone().sub(from).normalize();
+  const delta = _q0.setFromUnitVectors(cur, want);
+  const world = bone.getWorldQuaternion(_q1).premultiply(delta);
+  const parentInv = bone.parent.getWorldQuaternion(new THREE.Quaternion()).invert();
+  bone.quaternion.copy(parentInv.multiply(world));
+  bone.updateWorldMatrix(false, true);
+}
+
+/**
+ * Seats a realistic rigged adult (Microsoft Rocketbox, MIT) on a scooter whose nose points +X.
+ * `hip` is the seat point, `hands` the two grip points (z mirrored), all in the scooter's frame.
+ */
+function seatRealRider(group, placeholder, seed, hip, hands, helmetColor) {
+  const name = RIDER_MODELS[seed % RIDER_MODELS.length];
+  Promise.all([loadCarGltf(`/models/people/${name}.glb`), loadCarGltf('/models/people/sit.glb')])
+    .then(([person, sit]) => {
+      const src = person.scene;
+      src.updateMatrixWorld(true);
+      const toe = src.getObjectByName('Bip01_L_Toe0');
+      const foot = src.getObjectByName('Bip01_L_Foot');
+      const fwd = toe.getWorldPosition(new THREE.Vector3()).sub(foot.getWorldPosition(new THREE.Vector3()));
+      const height = new THREE.Box3().setFromObject(src).getSize(new THREE.Vector3()).y || 1.75;
+
+      const body = SkeletonUtils.clone(src);
+      body.traverse((c) => {
+        if (c.isMesh) {
+          c.castShadow = true;
+          c.frustumCulled = false;
+        }
+      });
+      const wrap = new THREE.Group();
+      wrap.rotation.y = -Math.atan2(-fwd.z, fwd.x);
+      wrap.scale.setScalar((name.startsWith('woman') ? 1.56 : 1.66) / height);
+      wrap.add(body);
+
+      // Chair pose for hips and legs, then reach for the grips
+      const names = new Set();
+      body.traverse((o) => names.add(o.name));
+      const clip = sit.animations[0].clone();
+      clip.tracks = clip.tracks.filter(
+        (t) => t.name.endsWith('.quaternion') && names.has(t.name.slice(0, t.name.lastIndexOf('.')))
+      );
+      const mixer = new THREE.AnimationMixer(body);
+      mixer.clipAction(clip).play();
+      mixer.setTime(0);
+      wrap.updateMatrixWorld(true);
+
+      const bone = (n) => body.getObjectByName(n);
+      const pelvis = bone('Bip01_Pelvis') || bone('Bip01');
+      wrap.position.add(_v0.set(hip[0], hip[1], hip[2]).sub(pelvis.getWorldPosition(_v1)));
+      wrap.updateMatrixWorld(true);
+      for (const [side, sign] of [['L', -1], ['R', 1]]) {
+        const upper = bone(`Bip01_${side}_UpperArm`);
+        const fore = bone(`Bip01_${side}_Forearm`);
+        const hand = bone(`Bip01_${side}_Hand`);
+        if (!upper || !fore || !hand) continue;
+        const grip = new THREE.Vector3(hands[0], hands[1], hands[2] * sign);
+        // Elbow drops below the straight shoulder–grip line, like a relaxed rider
+        const elbow = upper.getWorldPosition(new THREE.Vector3()).lerp(grip, 0.5);
+        elbow.y -= 0.09;
+        elbow.z += sign * 0.04;
+        aimBone(upper, fore, elbow);
+        aimBone(fore, hand, grip);
+      }
+
+      const head = bone('Bip01_Head');
+      if (head && helmetColor !== null) {
+        const helmet = new THREE.Mesh(
+          new THREE.SphereGeometry(0.128, 18, 10, 0, Math.PI * 2, 0, Math.PI * 0.56),
+          new THREE.MeshPhysicalMaterial({ color: helmetColor, roughness: 0.2, clearcoat: 1, clearcoatRoughness: 0.08 })
+        );
+        helmet.scale.set(1.12, 1, 0.98);
+        helmet.position.copy(head.getWorldPosition(_v0)).add(_v1.set(0.02, 0.085, 0));
+        group.add(helmet);
+      }
+      group.add(wrap);
+      placeholder.visible = false;
+    })
+    .catch((err) => console.warn('Rider model failed to load', err));
+}
 
 function createBikePlateTexture(line1 = '43-C1', line2 = '888.88', bg = '#f8fafc', fg = '#0f172a') {
   const c = document.createElement('canvas');
@@ -260,7 +353,8 @@ export function createVietnameseScooterMesh(
   variant = 'honda_sh',
   customColor = null,
   withRider = true,
-  withPassenger = false
+  withPassenger = false,
+  riderSeed = 0
 ) {
   const group = new THREE.Group();
 
@@ -538,6 +632,7 @@ export function createVietnameseScooterMesh(
     const [jCol, hCol, pCol] = outfits[variant] || outfits.honda_sh;
     const rider = buildRealisticVietnameseRider(jCol, hCol, pCol, !withPassenger);
     group.add(rider);
+    seatRealRider(group, rider, riderSeed, [-0.14, 0.86, 0], [0.36, 1.02, 0.255], hCol);
 
     if (withPassenger) {
       const passenger = buildRealisticPillionPassenger(
@@ -545,6 +640,7 @@ export function createVietnameseScooterMesh(
         isVinFast ? 0xf8fafc : 0xfacc15
       );
       group.add(passenger);
+      seatRealRider(group, passenger, riderSeed + 3, [-0.47, 0.9, 0], [-0.2, 0.93, 0.19], isVinFast ? 0xf8fafc : 0xfacc15);
     }
   }
 

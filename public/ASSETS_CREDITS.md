@@ -40,3 +40,17 @@ Added with `npm run add-model -- <id> <file.glb> "<model name> — <author> (<so
 | `models/lineup/peugeot_5008.glb` | Peugeot 5008 2025 — teenlin3 (https://sketchfab.com/teenlin3) — https://sketchfab.com/3d-models/1346a6178efa4b8dbc97b4d086c76186 — CC BY 4.0 |
 | `models/lineup/vf3.glb` | Vinfast VF3 Plus 2026 — Hoàng Huy (https://sketchfab.com/danghoanghuy69) — https://sketchfab.com/3d-models/aa87e1cd1fdd42ae92e5a397e3d5b125 — CC BY 4.0 |
 | `models/lineup/vf9.glb` | Vinfast VF9 model (no interior) — Giang Trần (https://sketchfab.com/giangtnh2206) — https://sketchfab.com/3d-models/cac6cb95b9084d0abee37dccb46fa10b — CC BY 4.0 |
+
+## Đường phố thực tế (road realism pass)
+
+| File | Nguồn | Giấy phép |
+| --- | --- | --- |
+| `textures/roadasphalt_*.jpg` | Poly Haven – [clean_asphalt](https://polyhaven.com/a/clean_asphalt) | CC0 |
+| `textures/grass_*.jpg` | ambientCG – [Grass004](https://ambientcg.com/view?id=Grass004) | CC0 |
+| `textures/bark_color.jpg`, `textures/leafcluster.png` | Poly Haven – [island_tree_02](https://polyhaven.com/a/island_tree_02) (vỏ cây và lá, ghép lại thành cụm lá) | CC0 |
+
+## Người đi bộ và người lái xe máy
+
+- `public/models/people/*.glb` — 8 nhân vật người lớn (4 nam, 4 nữ), dáng đi bộ và dáng ngồi:
+  [Microsoft Rocketbox Avatar Library](https://github.com/microsoft/Microsoft-Rocketbox), © Microsoft Corporation,
+  giấy phép MIT. Đã chuyển từ FBX sang GLB, thu nhỏ texture và nén meshopt.

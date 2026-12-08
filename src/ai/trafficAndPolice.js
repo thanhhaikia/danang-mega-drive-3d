@@ -533,7 +533,7 @@ export function createVehicleMesh(kind, colorHex, index = 0) {
   if (kind === 'moto') {
     if (index % 5 === 4) {
       // Authentic Photorealistic Scanned Asian Delivery Scooter (/models/asian_scooter.glb) + Rider!
-      const built = createVietnameseScooterMesh('honda_lead', colorHex, true, false);
+      const built = createVietnameseScooterMesh('honda_lead', colorHex, true, false, index);
       loadCarGltf('/models/asian_scooter.glb')
         .then((gltf) => {
           const sc = gltf.scene.clone(true);
@@ -562,7 +562,7 @@ export function createVehicleMesh(kind, colorHex, index = 0) {
     const variant = variants[index % variants.length];
     const withPassenger = index % 2 === 0;
     const customCol = index < 4 ? null : colorHex;
-    const built = createVietnameseScooterMesh(variant, customCol, true, withPassenger);
+    const built = createVietnameseScooterMesh(variant, customCol, true, withPassenger, index);
     group.add(built.group);
     return {
       group,
@@ -998,7 +998,7 @@ export class TrafficAndPoliceSystem {
     const motoColors = [0xf8fafc, 0x991b1b, 0x5eead4, 0x0d9488, 0xef4444, 0x0284c7, 0xfef08a];
     const placedXZ = [[-415, 14]];
 
-    for (let i = 0; i < 42; i++) {
+    for (let i = 0; i < 58; i++) {
       let kind = 'car';
       let loopIdx = i % TRAFFIC_LOOPS.length;
       if (i >= 16 && i < 34) {
@@ -1010,6 +1010,9 @@ export class TrafficAndPoliceSystem {
       } else if (i >= 38 && i < 40) {
         kind = 'truck';
         loopIdx = i === 38 ? 4 : 6;
+      } else if (i >= 42) {
+        // Scooters outnumber cars on Vietnamese streets
+        kind = 'moto';
       } else if (i >= 40) {
         kind = 'semi';
         loopIdx = i === 40 ? 6 : 2;
@@ -1293,7 +1296,7 @@ export class TrafficAndPoliceSystem {
 
   setQualityProfile(profile) {
     this.qualityProfile = profile === 'mobile' ? 'mobile' : 'high';
-    const maxTraffic = this.qualityProfile === 'high' ? 42 : 18;
+    const maxTraffic = this.qualityProfile === 'high' ? 58 : 18;
     for (let i = 0; i < this.trafficPool.length; i++) {
       const u = this.trafficPool[i];
       const shouldActive = i < maxTraffic;
