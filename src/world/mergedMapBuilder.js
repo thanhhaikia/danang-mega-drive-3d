@@ -726,7 +726,12 @@ export class MergedMapBuilder {
       this.roadNetwork = new RealRoadNetwork(this, gis.roads.concat(SYNTHETIC_ROADS));
       for (const cb of this._roadNetworkListeners) cb(this.roadNetwork);
       this._buildMergedRealBuildings(gis.buildings);
-      this.rowHouses = new RealRowHouses(this, this.roadNetwork, gis.buildings);
+      this.rowHouses = new RealRowHouses(
+        this,
+        this.roadNetwork,
+        gis.buildings,
+        REGIONS.map((r) => r.spawn)
+      );
     } catch (err) {
       console.warn('Real OSM GIS load warning:', err);
     }

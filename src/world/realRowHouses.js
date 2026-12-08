@@ -223,12 +223,18 @@ function createTubeHouseAtlas() {
  * building: 4–6 m wide lots, 1–5 floors, painted plaster, shop fronts, balconies and roof tanks.
  */
 export class RealRowHouses {
-  constructor(map, net, osmBuildings) {
+  constructor(map, net, osmBuildings, spawns = []) {
     this.map = map;
     this.net = net;
     this.occupied = new Set();
     this.bufs = new Map();
     this._markOsmBuildings(osmBuildings);
+    // Keep fast-travel arrival points clear
+    for (const spawn of spawns) {
+      for (let x = spawn.x - 10; x <= spawn.x + 10; x += GRID) {
+        for (let z = spawn.z - 10; z <= spawn.z + 10; z += GRID) this.occupied.add(this._key(x, z));
+      }
+    }
     const rand = rng(977);
     for (const f of net.frontages) this._buildFrontage(f, rand);
     this._buildMeshes();
@@ -284,6 +290,7 @@ export class RealRowHouses {
         const key = this._key(x, z);
         if (this.occupied.has(key)) return null;
         if (this.net.roadAt(x, z, road, 2.6)) return null;
+        if (this.map.getSurfaceType(x, z) !== 'UrbanHighwayAsphalt') return null;
         cells.push(key);
       }
     }
