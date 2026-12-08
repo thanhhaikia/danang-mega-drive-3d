@@ -380,7 +380,9 @@ export class GpsMapAndTouchHUD {
     `
     ).join('');
 
-    const carCardsHtml = CAR_BRANDS.map(
+    // Only cars with a body of their own are offered; a model wearing a sibling's rescaled body is not
+    const menuCars = CAR_BRANDS.filter((c) => !c.bodyFrom || c.isPoliceCruiser);
+    const carCardsHtml = menuCars.map(
       (c) => `
       <div class="car-card ${c.id === this.selectedBrandId ? 'selected' : ''}" data-select-car="${c.id}" data-car-group="${c.group}">
         <div>
@@ -399,7 +401,7 @@ export class GpsMapAndTouchHUD {
     `
     ).join('');
 
-    const carGroups = ['Tất cả', ...new Set(CAR_BRANDS.map((c) => c.group))];
+    const carGroups = ['Tất cả', ...new Set(menuCars.map((c) => c.group))];
     const carFilterHtml = carGroups
       .map((g, i) => `<button class="hud-btn ${i === 0 ? 'active' : ''}" data-car-filter="${g}">${g}</button>`)
       .join('');
@@ -491,7 +493,7 @@ export class GpsMapAndTouchHUD {
           <div style="display:flex; justify-content:space-between; align-items:center;">
             <div>
               <div style="font-size:17px; font-weight:900; color:#facc15;">SHOWROOM Ô TÔ & XE MÁY 3D THỰC TẾ</div>
-              <div style="font-size:12px; color:#94a3b8;">Ô tô BMW, Mazda, Kia, Peugeot, ô tô điện VinFast VF 3–VF 9, Mercedes, Ferrari, xe tải K200 & xe máy Việt Nam</div>
+              <div style="font-size:12px; color:#94a3b8;">Ô tô BMW, Mazda, Kia, Peugeot, ô tô điện VinFast VF 3 và VF 9, Mercedes, Ferrari, xe tải K200 & xe máy Việt Nam</div>
             </div>
             <button id="btn-close-car" class="hud-btn">Đóng (V)</button>
           </div>

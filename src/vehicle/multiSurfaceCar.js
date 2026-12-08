@@ -331,7 +331,14 @@ export class MultiSurfaceCar {
 
     // Update fallback silhouette & license plate immediately (keep physics mass constant to avoid cannon-es shapeOffset drift!)
     this.fallbackMat.color.setHex(spec.defaultColor);
-    // The box stand-in is shown only if the model fails; while it loads the previous body stays
+    // The previous body goes at once: a Mazda must not linger under a Peugeot's name while the
+    // new model streams in. The box stand-in is shown only if the model fails.
+    if (this.activeModelHolder) {
+      this.chassisGroup.remove(this.activeModelHolder);
+      this.activeModelHolder = null;
+      this.driver = null;
+    }
+    this.paintMaterials = [];
     this.fallbackGroup.visible = false;
     this.modelReady = false;
     if (this.plateMesh) {
@@ -844,6 +851,8 @@ export class MultiSurfaceCar {
       desiredLook = new THREE.Vector3(pos.x, pos.y + (isSuv ? 0.92 : 0.68), pos.z).addScaledVector(fwdV, 3.5);
 
       this.camPos.lerp(desiredPos, Math.min(1, dt * 15.0));
+      // The eased camera may still be behind the wall it was pulled in front of
+      if (this.cameraBlocked?.(this.camPos.x, this.camPos.z)) this.camPos.copy(desiredPos);
       // Clamp max spring stretch so high-speed Nitro never shrinks the car on screen
       const carVec = new THREE.Vector3(pos.x, pos.y + height * 0.6, pos.z);
       const offsetFromCar = this.camPos.clone().sub(carVec);

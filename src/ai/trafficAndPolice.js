@@ -871,6 +871,14 @@ export function createVehicleMesh(kind, colorHex, index = 0) {
   return { group };
 }
 
+const POLICE_SPAWN_MIN = 75;
+// After R: seconds of protection, and the radius inside which cruisers hold still
+const RESET_GUARD_S = 3;
+const RESET_GUARD_RADIUS = 25;
+// Stars fade when the player stays clean
+const WANTED_QUIET_S = 12;
+const WANTED_STAR_S = 10;
+
 export class TrafficAndPoliceSystem {
   constructor(mapBuilder, audio) {
     this.map = mapBuilder;
@@ -879,6 +887,29 @@ export class TrafficAndPoliceSystem {
     // Car-on-car box contacts resolve inside the solver; clamp right after every substep so a light
     // touch cannot throw either car upwards or roll it before the next frame gets to damp it
     this.world.addEventListener('postStep', () => {
+      // A shunted cruiser slides and turns but stays flat on its wheels
+      for (const p of this.policePool) {
+        if (!p.active || !(p.knockedTimer > 0)) continue;
+        const q = p.body.quaternion;
+        p.yaw = Math.atan2(2 * (q.w * q.y - q.x * q.z), 1 - 2 * (q.y * q.y + q.z * q.z));
+        q.setFromEuler(0, p.yaw, 0);
+        p.body.angularVelocity.x = 0;
+        p.body.angularVelocity.z = 0;
+        // ...and on the ground: its wheels are never more than a hand above the road
+        const ride = p.body.position.y - this.map.getElevationAt(p.body.position.x, p.body.position.z);
+        if (ride > 0.2) {
+          p.body.position.y -= ride - 0.2;
+          if (p.body.velocity.y > 0) p.body.velocity.y = 0;
+        }
+      }
+      // After R the cruisers around the player are parked, whatever runs into them
+      if (this.resetGuard > 0) {
+        for (const p of this.policePool) {
+          if (!p.active || !p.held) continue;
+          p.body.velocity.x = 0;
+          p.body.velocity.z = 0;
+        }
+      }
       if (!(this.playerBumpTimer > 0)) {
         if (this.bumpRide != null) {
           this.bumpRide = null;
@@ -936,13 +967,17 @@ export class TrafficAndPoliceSystem {
     this.heatPoints = 0;
     this.evadeTimer = 0;
     this.isEvading = false;
+    this.quietTimer = 0;
+    this.resetGuard = 0;
+    this.playerPrevVel = new CANNON.Vec3();
+    this.shovedTimer = 0;
     this.nearestPoliceDist = Infinity;
     this.cash = 0;
     this.recycleCursor = 0;
     this.recycleTimer = 0;
 
     this.routes = null; // per loop: { 1: forward route, -1: reverse route } along real streets
-    this.stats = { frontBrakes: 0, avoidSteers: 0, stuckReversals: 0, stuckRespawns: 0, spawnRejected: 0, routedLoops: 0 };
+    this.stats = { frontBrakes: 0, avoidSteers: 0, stuckReversals: 0, stuckRespawns: 0, spawnRejected: 0, routedLoops: 0, policeSpawns: 0, policeSpawnBlocked: 0 };
 
     this.onWantedChanged = null;
     this.onEventBanner = null;
@@ -1388,17 +1423,44 @@ export class TrafficAndPoliceSystem {
     unit.mesh.visible = true;
     unit.body.collisionResponse = true;
     unit.knockedTimer = 0;
-    const angle = Math.random() * Math.PI * 2;
-    let sx = Math.max(-1800, Math.min(2150, playerPos.x + Math.cos(angle) * (115 + unit.id * 12)));
-    let sz = Math.max(-2200, Math.min(1920, playerPos.z + Math.sin(angle) * (115 + unit.id * 12)));
-    const [rW, rE] = getHanRiverEdges(sz);
-    if (sx > rW - 14 && sx < rE + 14) {
-      sx = sx < (rW + rE) * 0.5 ? rW - 34 : rE + 34;
+    // A cruiser appears at least 75 m away, on ground its whole footprint fits on, clear of other cars
+    let sx = 0;
+    let sz = 0;
+    for (let attempt = 0; attempt < 24; attempt++) {
+      const angle = Math.random() * Math.PI * 2;
+      const range = Math.max(POLICE_SPAWN_MIN, 115 + unit.id * 12 - attempt * 3) + (attempt % 4) * 14;
+      sx = Math.max(-1800, Math.min(2150, playerPos.x + Math.cos(angle) * range));
+      sz = Math.max(-2200, Math.min(1920, playerPos.z + Math.sin(angle) * range));
+      const [rW, rE] = getHanRiverEdges(sz);
+      if (sx > rW - 14 && sx < rE + 14) {
+        sx = sx < (rW + rE) * 0.5 ? rW - 34 : rE + 34;
+      }
+      if (Math.hypot(sx - playerPos.x, sz - playerPos.z) < POLICE_SPAWN_MIN) continue;
+      if (this._blocked(sx, sz, 2.6)) {
+        this.stats.spawnRejected++;
+        continue;
+      }
+      const taken = (other) =>
+        other !== unit && other.active && Math.hypot(other.body.position.x - sx, other.body.position.z - sz) < 14;
+      if (this.trafficPool.some(taken) || this.policePool.some(taken)) {
+        this.stats.spawnRejected++;
+        continue;
+      }
+      break;
     }
     const sy = this.map.getElevationAt(sx, sz) + 0.08;
     unit.body.position.set(sx, sy, sz);
     unit.body.velocity.set(0, 0, 0);
+    unit.body.angularVelocity.set(0, 0, 0);
     unit.yaw = Math.atan2(-(playerPos.z - sz), playerPos.x - sx);
+    unit.currentSpeed = 0;
+    unit.body.quaternion.setFromEuler(0, unit.yaw, 0);
+    unit.mesh.position.copy(unit.body.position);
+    unit.mesh.quaternion.copy(unit.body.quaternion);
+    const st = this.stats;
+    st.policeSpawns++;
+    st.policeSpawnMin = Math.min(st.policeSpawnMin ?? Infinity, Math.hypot(sx - playerPos.x, sz - playerPos.z));
+    if (this._blocked(sx, sz, 2.6)) st.policeSpawnBlocked++;
   }
 
   _recycleFarTrafficNearPlayer(playerPos) {
@@ -1435,8 +1497,10 @@ export class TrafficAndPoliceSystem {
   }
 
   addHeat(amount, reasonText = '') {
+    if (this.resetGuard > 0) return;
     const prevStars = this.wantedStars;
     this.heatPoints = Math.min(500, this.heatPoints + amount);
+    this.quietTimer = 0;
     this.evadeTimer = 0;
     this.isEvading = false;
 
@@ -1454,6 +1518,7 @@ export class TrafficAndPoliceSystem {
     this.cash += 1000;
     this.heatPoints = Math.max(this.heatPoints, 255);
     this.wantedStars = Math.max(this.wantedStars, 3);
+    this.quietTimer = 0;
     this.evadeTimer = 0;
     this.isEvading = false;
     this.audio.playAlarmChime();
@@ -1501,14 +1566,32 @@ export class TrafficAndPoliceSystem {
     if (prev > 0 && this.onWantedChanged) this.onWantedChanged(0, false);
   }
 
+  /** R pressed: for a few seconds nearby cruisers hold still and nothing adds to the wanted level. */
+  startResetGuard() {
+    this.resetGuard = RESET_GUARD_S;
+    this.playerBumpTimer = 0;
+  }
+
   onPlayerCollision(impactSpeed, hitBody) {
-    if (impactSpeed < 6.0) return;
+    if (impactSpeed < 6.0 || this.resetGuard > 0) return;
     const hitPolice = this.policePool.some((p) => p.body === hitBody);
     const hitTraffic = this.trafficPool.some((t) => t.body === hitBody);
-    if (hitPolice) {
-      this.addHeat(95, 'VA CHẠM XE CẢNH SÁT GIAO THÔNG!');
-    } else if (hitTraffic) {
-      this.addHeat(48, 'GÂY VA CHẠM GIAO THÔNG');
+    // Being shoved by a cruiser, or bounced by it into the next car or wall, is not the player's
+    // offence: only the player's own speed towards what was hit counts
+    if (this.shovedTimer > 0) {
+      if (hitPolice) this.shovedTimer = 1.2;
+      return;
+    }
+    if (hitPolice || hitTraffic) {
+      const dx = hitBody.position.x - this.playerBody.position.x;
+      const dz = hitBody.position.z - this.playerBody.position.z;
+      const closing = (this.playerPrevVel.x * dx + this.playerPrevVel.z * dz) / (Math.hypot(dx, dz) || 1);
+      if (closing < 3) {
+        if (hitPolice) this.shovedTimer = 1.2;
+        return;
+      }
+      if (hitPolice) this.addHeat(95, 'VA CHẠM XE CẢNH SÁT GIAO THÔNG!');
+      else this.addHeat(48, 'GÂY VA CHẠM GIAO THÔNG');
     } else if (impactSpeed > 19) {
       this.addHeat(22, 'PHÁ HOẠI CÔNG TRÌNH');
     }
@@ -1643,6 +1726,23 @@ export class TrafficAndPoliceSystem {
       if (b.velocity.y > 0.6) b.velocity.y = 0.6;
       b.angularVelocity.x *= 0.6;
       b.angularVelocity.z *= 0.6;
+    }
+    if (this.resetGuard > 0) this.resetGuard -= dt;
+    this.playerPrevVel.copy(this.playerBody.velocity);
+    if (this.shovedTimer > 0) this.shovedTimer -= dt;
+    if (this.wantedStars > 0) {
+      this.quietTimer += dt;
+      if (this.quietTimer >= WANTED_QUIET_S + WANTED_STAR_S) {
+        this.quietTimer = WANTED_QUIET_S;
+        if (this.wantedStars > 1) {
+          this.wantedStars--;
+          this.heatPoints = this.wantedStars * 85;
+          if (this.onWantedChanged) this.onWantedChanged(this.wantedStars, this.isEvading);
+          if (this.onEventBanner) this.onEventBanner(`TRUY NÃ GIẢM CÒN ${this.wantedStars} SAO`, '#10b981');
+        } else {
+          this.clearWanted(false);
+        }
+      }
     }
     const pPos = playerCar.chassisBody.position;
     const pVel = playerCar.chassisBody.velocity;
@@ -1811,16 +1911,18 @@ export class TrafficAndPoliceSystem {
       const distToPlayer = Math.hypot(pPos.x - p.body.position.x, pPos.z - p.body.position.z);
       if (distToPlayer < minDist) minDist = distToPlayer;
 
-      if (!chasing && distToPlayer < 28 && playerCar.speedKmh > 125) {
+      if (!chasing && !(this.resetGuard > 0) && distToPlayer < 28 && playerCar.speedKmh > 125) {
         this.addHeat(90, 'CHẠY QUÁ TỐC ĐỘ QUA XE TUẦN TRA CSGT!');
       }
 
+      p.held = this.resetGuard > 0 && distToPlayer < RESET_GUARD_RADIUS && (p.knockedTimer > 0 || p.currentSpeed < 1.5);
       // A knocked cruiser needs the ground under it; a driven one follows the terrain itself
       p.body.collisionFilterMask =
         p.knockedTimer > 0 ? COLLISION_GROUPS.VEHICLE | COLLISION_GROUPS.GROUND | COLLISION_GROUPS.WALL : COLLISION_GROUPS.VEHICLE;
       if (p.knockedTimer > 0) {
         p.knockedTimer -= dt;
         if (p.body.velocity.y > 0.6) p.body.velocity.y = 0.6;
+
       } else if (!chasing) {
         setCarLod(p.mesh, distToPlayer);
         if (distToPlayer > 480) {
@@ -1893,8 +1995,16 @@ export class TrafficAndPoliceSystem {
           }
         }
 
-        const chaseSpeed = 24 + this.wantedStars * 3.8;
+        const held = this.resetGuard > 0 && distToPlayer < RESET_GUARD_RADIUS;
+        // Outside the radius a cruiser slows on the way in, so it is stopped when it gets there
+        const approach = this.resetGuard > 0 ? Math.min(1, Math.max(0, (distToPlayer - RESET_GUARD_RADIUS) / 30)) : 1;
+        const chaseSpeed = held ? 0 : (24 + this.wantedStars * 3.8) * approach;
+        if (held) p.currentSpeed *= Math.max(0, 1 - dt * 12);
         this._steerTowards(p, aimX, aimZ, chaseSpeed, dt, isSongHanOpen, false);
+        if (held && p.currentSpeed < 0.5) {
+          p.body.velocity.x = 0;
+          p.body.velocity.z = 0;
+        }
       }
 
       // Authentic Dual-Burst Police LED Strobe (double-flash Red -> double-flash Blue!)

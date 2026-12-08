@@ -140,6 +140,7 @@ const hud = new GpsMapAndTouchHUD({
   },
   onResetCar: () => {
     playerCar.respawnNearestRoad();
+    trafficSystem.startResetGuard();
     hud.showBanner('ĐÃ ĐƯA XE TRỞ LẠI ĐƯỜNG CHÍNH', '#38bdf8');
   },
   onSelectGpsRegion: (regionId) => {

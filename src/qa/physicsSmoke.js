@@ -325,6 +325,137 @@ export async function runPhysicsSmoke(game, { onLog = () => {}, only = null } = 
     record('light AI bump', pass, `contact=${touched} playerMaxVy=${m.maxVy.toFixed(2)} m/s playerMaxLift=${m.maxLift.toFixed(2)} m minUp=${m.minUp.toFixed(2)} aiMaxLift=${unitLift.toFixed(2)} m`);
   }
 
+  // 5b. Cruisers: spawn 75 m out on free ground, stay flat when shunted, hold still after R,
+  // and the wanted level fades while the player stays clean
+  if (want('police')) {
+    const s = spot(5);
+    place(s.x, s.z, 0, 0);
+    ts.resetPursuit();
+    const before = { n: ts.stats.policeSpawns, blocked: ts.stats.policeSpawnBlocked };
+    ts.stats.policeSpawnMin = Infinity;
+    ts.addHeat(260, 'QA');
+    run(4, IDLE);
+    const out = ts.policePool.filter((p) => p.active);
+    const spawned = ts.stats.policeSpawns - before.n;
+    const blocked = ts.stats.policeSpawnBlocked - before.blocked;
+    const overlap = out.filter((p) =>
+      [...ts.trafficPool, ...ts.policePool].some(
+        (o) => o !== p && o.active && Math.hypot(o.body.position.x - p.body.position.x, o.body.position.z - p.body.position.z) < 4.6
+      )
+    ).length;
+    record(
+      'cruiser spawn: 75 m out, free footprint',
+      spawned >= 3 && ts.stats.policeSpawnMin >= 75 && blocked === 0 && overlap === 0,
+      `spawned=${spawned} nearest=${ts.stats.policeSpawnMin.toFixed(0)} m inObstacle=${blocked} overlapping=${overlap}`
+    );
+
+    // Shunt one hard from the side: it may slide and spin, never roll or pitch
+    const unit = out[0];
+    const px = s.x + 6;
+    unit.body.position.set(px, map.getElevationAt(px, s.z) + 0.08, s.z);
+    unit.yaw = Math.PI / 2;
+    unit.currentSpeed = 0;
+    unit.knockedTimer = 1.8;
+    unit.body.velocity.set(9, 2.5, 3);
+    unit.body.angularVelocity.set(3, 2, -4);
+    unit.body.quaternion.setFromEuler(0.5, 1.2, 0.4);
+    let minUp = 1;
+    let lift = 0;
+    run(90, { ...IDLE, handbrake: true }, (i) => {
+      if (i < 1) return false;
+      minUp = Math.min(minUp, upY(unit.body));
+      lift = Math.max(lift, unit.body.position.y - ground(unit.body));
+      return false;
+    });
+    record('shunted cruiser stays flat', minUp > 0.999 && lift < 0.6, `minUp=${minUp.toFixed(4)} maxLift=${lift.toFixed(2)} m`);
+
+    // R with cruisers on the bumper: for 3 s every cruiser within 25 m is at a standstill
+    const near = out.slice(0, 2);
+    const hold = () => {
+      near.forEach((p, k) => {
+        const x = body.position.x - 9 - k * 7;
+        p.body.position.set(x, map.getElevationAt(x, body.position.z) + 0.08, body.position.z + (k ? 3 : -3));
+        p.yaw = 0;
+        p.currentSpeed = 22;
+        p.knockedTimer = 0;
+      });
+    };
+    game.hud.cb.onResetCar();
+    hold();
+    const stars = ts.wantedStars;
+    let fastest = 0;
+    let closest = Infinity;
+    let hit = false;
+    const onHit = (e) => (hit = hit || ts.policePool.some((p) => p.body === e.body));
+    body.addEventListener('collide', onHit);
+    for (const p of ts.policePool) p.qaHeld = 0;
+    run(170, { ...IDLE, handbrake: true }, (i) => {
+      for (const p of ts.policePool) {
+        if (!p.active) continue;
+        const d = Math.hypot(p.body.position.x - body.position.x, p.body.position.z - body.position.z);
+        closest = Math.min(closest, d);
+        // A cruiser arriving at chase speed gets a third of a second to stop
+        p.qaHeld = d < 25 ? (p.qaHeld ?? 0) + 1 : 0;
+        if (p.qaHeld > 20) fastest = Math.max(fastest, speed(p.body));
+      }
+      return false;
+    });
+    body.removeEventListener('collide', onHit);
+    record(
+      'R: 3 s guard, cruisers within 25 m hold',
+      !hit && fastest < 2.8 && ts.wantedStars === stars && playerCar.health >= 99,
+      `hit=${hit} fastestCruiser<=25m=${(fastest * 3.6).toFixed(1)} km/h closest=${closest.toFixed(1)} m stars=${stars}->${ts.wantedStars} health=${playerCar.health.toFixed(0)}`
+    );
+
+    // Clean driving: one star off after the quiet period, then one more every 10 s
+    const why = [];
+    const addHeat = ts.addHeat.bind(ts);
+    ts.addHeat = (amount, reason) => {
+      why.push(reason);
+      addHeat(amount, reason);
+    };
+    const trail = [ts.wantedStars];
+    for (let i = 0; i < 4200 && ts.wantedStars > 0; i++) {
+      ts.quietTimer += DT * 20; // the fade is a plain timer: run it 20x instead of 4,000 more physics steps
+      run(1, { ...IDLE, handbrake: true });
+      if (ts.wantedStars !== trail[trail.length - 1]) trail.push(ts.wantedStars);
+    }
+    const stepwise = trail.every((v, i) => i === 0 || v === trail[i - 1] - 1);
+    record('wanted level fades while clean', ts.wantedStars === 0 && stepwise && trail.length >= 3, `stars ${trail.join(' -> ')}${why.length ? ` heat: ${why.join(', ')}` : ''}`);
+    ts.addHeat = addHeat;
+    ts.resetPursuit();
+  }
+
+  // 5c. Follow camera with a house right behind the car: never behind or inside the wall
+  if (want('camera')) {
+    const base = spot(1);
+    const lot = nearest(
+      map.rowHouses.lots.map((l) => ({ ...l, x: l.ax + l.tx * l.w * 0.5, z: l.az + l.tz * l.w * 0.5 })),
+      base.x,
+      base.z,
+      (l) => !col.wallHit(l.x - l.ox * 3.2, l.z - l.oz * 3.2, 1.3)
+    );
+    // Tail to the facade, 3.2 m off it; the camera normally trails 5.2 m behind
+    const yaw = Math.atan2(lot.oz, -lot.ox);
+    place(lot.x - lot.ox * 3.2, lot.z - lot.oz * 3.2, yaw, 0);
+    let inWall = 0;
+    let behind = 0;
+    let frames = 0;
+    for (const mode of [0, 1]) {
+      playerCar.cameraMode = mode;
+      for (let i = 0; i < 40; i++) {
+        run(1, { ...IDLE, handbrake: true });
+        playerCar.updateCamera(game.camera, DT);
+        frames++;
+        const c = game.camera.position;
+        if (col.wallHit(c.x, c.z, 0.25)) inWall++;
+        if ((c.x - lot.x) * lot.ox + (c.z - lot.z) * lot.oz > 0) behind++;
+      }
+    }
+    playerCar.cameraMode = 0;
+    record('camera stays in front of the wall behind the car', inWall === 0 && behind === 0, `frames=${frames} inWall=${inWall} behindFacade=${behind}`);
+  }
+
   // 6+7. An AI vehicle whose route runs into a house: brakes instead of driving through,
   // then reverses out (near the player) or is respawned out of sight (far from the player)
   const stuck = (name, playerDist, want) => {
