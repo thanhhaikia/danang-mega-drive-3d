@@ -411,7 +411,8 @@ export class RealRoadNetwork {
         const centre = lo <= hi ? (lo + hi) * 0.5 : (planterEdge + wall) * 0.5;
         const o = side * (halfW + centre);
         const line = run.map((k) => [st[k].x + st[k].nx * o, st[k].z + st[k].nz * o]);
-        line.laneHalf = Math.min(0.38, Math.max(0, (hi - lo) * 0.5));
+        // Never zero: the two walking directions must not share one line
+        line.laneHalf = Math.min(0.38, Math.max(0.22, (hi - lo) * 0.5));
         this.walkRuns.push(line);
       }
       if (run.length >= 2 && !road.isLink) {
