@@ -14,6 +14,10 @@ export async function runPhysicsSmoke(game, { onLog = () => {}, only = null } = 
   const want = (k) => !only || only.includes(k);
   const { playerCar, trafficSystem: ts, mapBuilder: map, streetscape, simulate, teleportPlayer } = game;
   const body = playerCar.chassisBody;
+  // The stepping below never yields, so pedestrian models must finish loading first
+  for (let waited = 0; waited < 120 && !streetscape.pedestrians.some((p) => p.ready); waited++) {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
   const col = map.streetColliders;
   const net = map.roadNetwork;
   const signs = streetscape.signField;
@@ -369,8 +373,9 @@ export async function runPhysicsSmoke(game, { onLog = () => {}, only = null } = 
   record('pedestrian spawn inside obstacle', totals.pedSpawnInObstacle === 0, `${totals.pedSpawnInObstacle} of ${totals.pedSpawns} spawns`);
 
   const hats = streetscape.countPedestrianConicalHats();
-  const walkers = streetscape.pedestrians.filter((p) => p.ready && !p.parked).length;
-  record('no conical hat (nón lá) on any pedestrian', hats === 0 && walkers > 0, `hats=${hats} on ${walkers} active pedestrians`);
+  // Every loaded walker is inspected, including the ones parked out of range at this instant
+  const walkers = streetscape.pedestrians.filter((p) => p.ready).length;
+  record('no conical hat (nón lá) on any pedestrian', hats === 0 && walkers > 0, `hats=${hats} on ${walkers} loaded pedestrians`);
 
   ts._respawn = respawn;
   streetscape._relocatePedestrian = relocate;

@@ -1,5 +1,35 @@
 # Changelog
 
+## v0.6.0 – PR #5
+
+### Hiệu năng và vật lý
+- Collider tĩnh (nhà ống, bó vỉa, dải phân cách, cây, cột) gộp thành một body `STATIC` cho mỗi ô 36 m và mỗi nhóm va chạm; chỉ làm mới khi xe đi quá 15 m.
+- Broadphase dạng lưới (`GridBroadphase`) thay `SAPBroadphase`, bỏ qua cặp tĩnh–tĩnh.
+- `world.step(1 / 60, Math.min(dt, 0.05), 2)`.
+- Mesh tĩnh của phố và công trình gộp theo vật liệu trong ô 160 m; xe AI và cây có LOD; tối đa 14 người đi bộ được vẽ trong 110 m.
+- Đo ở `?qa&low`, Chrome SwiftShader: (-415, 14) 348 draw calls, 1,00 triệu tam giác, 1,6 ms/bước, 47 collider; (-1140, 364) 352 draw calls, 1,11 triệu tam giác, 1,2 ms/bước, 52 collider.
+
+### Xe
+- Xe CSGT: thân Mazda 3 trắng, tem, đèn nóc, biển xanh (file `oc_police_car.glb` cũ bị cắt cụt).
+- Tài xế nửa thân trên ở ghế trái xe người chơi, tay và vai xoay theo góc lái; xe AI có bóng tài xế.
+- Nội thất tối màu, kính khói (xe người chơi ~0,64, xe AI ~0,85).
+- Biển số Việt Nam 43A (ô tô) / 43C (xe tải) đặt nổi trên cản, ẩn hoặc che biển nước ngoài có sẵn trong model.
+
+### Người đi bộ
+- Bỏ hẳn nón lá; test headless kiểm tra 0 nón lá trên mọi người đi bộ đã tải.
+- Tuyến đi bộ nằm giữa phần vỉa hè trống, cách bồn cây ≥ 0,8 m và tường nhà ≥ 1,0 m.
+
+### Nhà ống
+- Atlas mặt tiền 24 kiểu trong một texture: 20 biển hiệu (Cà Phê, Hải Sản, Bánh Mì, Bún Chả Cá, Nhà Thuốc, Điện Thoại, Tạp Hóa, Thời Trang...), vân vữa tường, cửa lùi sâu có bóng. Hai nhà liền kề không trùng kiểu.
+
+### Giao diện
+- Bảng QA F3 dời xuống `top: 130px`, không chặn chuột; thẻ trợ giúp ẩn khi bảng QA mở.
+- Nút cảm ứng ảo chỉ hiện trên thiết bị cảm ứng hoặc khi bấm nút "Cảm Ứng".
+
+### Chưa làm trong bản này
+- Tài xế chưa có IK tay; tay xoay cùng vô lăng theo góc lái.
+- Khoảng 1,08 km tuyến xe AI vẫn cắt qua vật cản (xe phanh, lùi hoặc respawn).
+
 ## v5 (0.5.0) – PR #4
 
 ### QA

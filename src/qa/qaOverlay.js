@@ -57,6 +57,14 @@ export class QaOverlay {
   toggle(force) {
     this.visible = force ?? !this.visible;
     this.el.style.display = this.visible ? 'block' : 'none';
+    // The help card sits in the same corner; it gives way while the QA panel is up
+    if (!document.getElementById('qa-hud-style')) {
+      const style = document.createElement('style');
+      style.id = 'qa-hud-style';
+      style.textContent = 'body.qa-hud #help-card{display:none !important}';
+      document.head.appendChild(style);
+    }
+    document.body.classList.toggle('qa-hud', this.visible);
     this.refresh = 0;
   }
 

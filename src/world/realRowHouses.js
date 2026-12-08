@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 
-const VARIANTS = 12;
-const SHOP_VARIANTS = 8; // the rest are plain homes with a gate
+const VARIANTS = 24;
+const SHOP_VARIANTS = 20; // the rest are plain homes with a gate
+const ATLAS_COLS = 12;
+const ATLAS_ROWS = VARIANTS / ATLAS_COLS;
 const ATLAS_FLOORS = 5;
 const FLOOR_H = 3.4;
 const GRID = 2;
@@ -15,6 +17,18 @@ const SHOP_SIGNS = [
   ['MỲ QUẢNG', '#15803d', '#fef9c3'],
   ['ĐIỆN THOẠI', '#dc2626', '#ffffff'],
   ['TIỆM VÀNG', '#fbbf24', '#991b1b'],
+  ['HẢI SẢN', '#0369a1', '#fef08a'],
+  ['BÁNH MÌ', '#f59e0b', '#7f1d1d'],
+  ['BÚN CHẢ CÁ', '#be123c', '#ffffff'],
+  ['NHÀ THUỐC', '#15803d', '#ffffff'],
+  ['THỜI TRANG', '#db2777', '#ffffff'],
+  ['CƠM TẤM', '#ea580c', '#fff7ed'],
+  ['TRÀ SỮA', '#7e22ce', '#fde68a'],
+  ['CẮT TÓC', '#0f172a', '#f8fafc'],
+  ['GIẶT ỦI', '#0284c7', '#ffffff'],
+  ['PHOTOCOPY', '#f8fafc', '#b91c1c'],
+  ['VẬT LIỆU XD', '#374151', '#fde047'],
+  ['KARAOKE', '#4c1d95', '#f0abfc'],
 ];
 // Painted plaster colours common on Đà Nẵng tube houses
 const WALL_TINTS = [
@@ -43,20 +57,26 @@ function createTubeHouseAtlas() {
   const W = 256;
   const FH = 204;
   const canvas = document.createElement('canvas');
-  canvas.width = W * VARIANTS;
-  canvas.height = FH * ATLAS_FLOORS + 4;
+  const H = FH * ATLAS_FLOORS + 4;
+  canvas.width = W * ATLAS_COLS;
+  canvas.height = H * ATLAS_ROWS;
   const ctx = canvas.getContext('2d');
   const rand = rng(2024);
-  const H = canvas.height;
 
   for (let v = 0; v < VARIANTS; v++) {
-    const x0 = v * W;
+    const x0 = (v % ATLAS_COLS) * W;
     ctx.save();
+    ctx.translate(0, (ATLAS_ROWS - 1 - Math.floor(v / ATLAS_COLS)) * H);
     ctx.beginPath();
     ctx.rect(x0, 0, W, H);
     ctx.clip();
     ctx.fillStyle = '#e6e2d8';
     ctx.fillRect(x0, 0, W, H);
+    // Trowelled plaster grain
+    for (let i = 0; i < 2600; i++) {
+      ctx.fillStyle = rand() < 0.5 ? 'rgba(255,255,255,0.05)' : 'rgba(60,54,46,0.06)';
+      ctx.fillRect(x0 + rand() * W, rand() * H, 1 + rand() * 3, 1 + rand() * 2);
+    }
     // Rain streaks and grime on old plaster
     for (let i = 0; i < 46; i++) {
       const sx = x0 + rand() * W;
@@ -204,6 +224,15 @@ function createTubeHouseAtlas() {
         ctx.stroke();
       }
     }
+    // Recessed opening: shadow under the lintel and down both jambs
+    const lintel = ctx.createLinearGradient(0, oy, 0, oy + 26);
+    lintel.addColorStop(0, 'rgba(0,0,0,0.55)');
+    lintel.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = lintel;
+    ctx.fillRect(x0 + 16, oy, W - 32, 26);
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    ctx.fillRect(x0 + 16, oy, 5, oh);
+    ctx.fillRect(x0 + W - 21, oy, 5, oh);
     ctx.fillStyle = '#6f6c66';
     ctx.fillRect(x0, H - 4, W, 4);
     // Party-wall edge so neighbours read as separate houses
@@ -411,18 +440,34 @@ export class RealRowHouses {
     this._quad(plain, P(0, 0, h), P(0, d, h), P(w, d, h), P(w, 0, h), [0, 1, 0], roof);
 
     const shop = rand() < (rank >= 2 ? 0.85 : 0.3);
-    const variant = shop
+    let variant = shop
       ? Math.floor(rand() * SHOP_VARIANTS)
       : SHOP_VARIANTS + Math.floor(rand() * (VARIANTS - SHOP_VARIANTS));
+    // Neighbours never share a front; shop types also differ from the two houses before
+    if (variant === this._prevVariant || (shop && variant === this._prevVariant2)) {
+      const base = shop ? 0 : SHOP_VARIANTS;
+      const span = shop ? SHOP_VARIANTS : VARIANTS - SHOP_VARIANTS;
+      for (let k = 1; k < span; k++) {
+        const alt = base + ((variant - base + k) % span);
+        if (alt !== this._prevVariant && alt !== this._prevVariant2) {
+          variant = alt;
+          break;
+        }
+      }
+    }
+    this._prevVariant2 = this._prevVariant;
+    this._prevVariant = variant;
     this.lots.push({ ax, az, tx, tz, ox, oz, w, d, h, shop, rank });
-    const u0 = (variant + 0.004) / VARIANTS;
-    const u1 = (variant + 0.996) / VARIANTS;
+    const col = variant % ATLAS_COLS;
+    const row = Math.floor(variant / ATLAS_COLS);
+    const u0 = (col + 0.004) / ATLAS_COLS;
+    const u1 = (col + 0.996) / ATLAS_COLS;
     this._quad(
       this._buf('facade', ax, az),
       P(w, 0, 0), P(0, 0, 0), P(0, 0, h), P(w, 0, h),
       [-ox, 0, -oz],
       wall,
-      [u0, 0, u1, floors / ATLAS_FLOORS]
+      [u0, (row + 0.001) / ATLAS_ROWS, u1, (row + floors / ATLAS_FLOORS) / ATLAS_ROWS]
     );
 
     // Parapet, projecting balcony slabs and a rooftop stair room / inox water tank
