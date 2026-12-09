@@ -180,7 +180,7 @@ export class MultiSurfaceCar {
         // a shopfront is one impact, not sixty. Against walls, trees and poles a brush under
         // 12 km/h costs nothing.
         const now = this.gameTime * 1000;
-        const brush = e.body.mass === 0 && this.speedKmh < DAMAGE_MIN_KMH;
+        const brush = e.body.mass === 0 && this.chassisBody.velocity.length() * 3.6 < DAMAGE_MIN_KMH;
         if (!brush && now - this.lastDamageAt >= DAMAGE_COOLDOWN_MS) {
           this.lastDamageAt = now;
           this.lastDamage = Math.min(DAMAGE_CAP, norm * 13);
