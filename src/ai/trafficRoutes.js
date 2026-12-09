@@ -3,6 +3,7 @@ import { getHanRiverEdges } from '../world/mergedMapBuilder.js';
 const SNAP = 1.5; // road ends closer than this are one junction
 const MAX_SNAP_DIST = 150;
 const MIN_SPACING = 16;
+const BRIDGE_GAP_WEIGHT = 3; // cost per metre of a straight bridge run, against 1 on a main street
 
 class MinHeap {
   constructor() {
@@ -105,6 +106,21 @@ export class TrafficRoutes {
     return best;
   }
 
+  _nearestReachable(from, x, z, maxDist = 80) {
+    const { dist } = this._search(from, -1);
+    let best = -1;
+    let bestD = maxDist;
+    for (const id of dist.keys()) {
+      const n = this.nodes[id];
+      const d = Math.hypot(n.x - x, n.z - z);
+      if (n.rank >= 2 && d < bestD) {
+        bestD = d;
+        best = id;
+      }
+    }
+    return best;
+  }
+
   /** Dijkstra from `from` along `edges` (or `back` for "who can reach me"). */
   _search(from, to, dir = 'edges') {
     const dist = new Map([[from, 0]]);
@@ -170,13 +186,16 @@ export class TrafficRoutes {
     let best = null;
     for (const [du, u] of near(fwd.dist, enter)) {
       for (const [dv, v] of near(back.dist, exit)) {
-        if (best && du + dv >= best[0]) continue;
         const p = this.nodes[u];
         const q = this.nodes[v];
         const gap = Math.hypot(q.x - p.x, q.z - p.z);
+        // The straight run is off the street network: the street is followed as far as it goes,
+        // so the deck starts at the bridge head and not out on the median of the approach road
+        const score = du + dv + BRIDGE_GAP_WEIGHT * gap;
+        if (best && score >= best[0]) continue;
         let clear = true;
         for (let d = 2; clear && d < gap; d += 2) clear = !this.isBlocked(p.x + ((q.x - p.x) * d) / gap, p.z + ((q.z - p.z) * d) / gap);
-        if (clear) best = [du + dv, u, v, gap];
+        if (clear) best = [score, u, v, gap];
       }
     }
     if (!best) return null;
@@ -205,7 +224,16 @@ export class TrafficRoutes {
     const pts = [];
     for (let i = 0; i < loop.length; i++) {
       const j = (i + 1) % loop.length;
-      const leg = stops[i] >= 0 && stops[j] >= 0 ? this._path(stops[i], stops[j]) : null;
+      let leg = stops[i] >= 0 && stops[j] >= 0 ? this._path(stops[i], stops[j]) : null;
+      if (!leg && stops[i] >= 0 && j !== 0) {
+        // The landmark's nearest node can sit on the other carriageway of a divided road, which
+        // this direction never reaches: the leg ends at the nearest node it does reach instead
+        const alt = this._nearestReachable(stops[i], loop[j][0], loop[j][1]);
+        if (alt >= 0) {
+          stops[j] = alt;
+          leg = this._path(stops[i], alt);
+        }
+      }
       if (leg) {
         for (const id of leg.slice(0, -1)) {
           const n = this.nodes[id];
