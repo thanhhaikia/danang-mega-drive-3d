@@ -1118,10 +1118,22 @@ export class MergedMapBuilder {
   }
 
   updateChunks(playerPos) {
-    const radius = this.qualityProfile === 'high' ? 2200 : 1250;
+    const high = this.qualityProfile === 'high';
     for (const chunk of this.chunks.values()) {
-      const d = Math.hypot(chunk.userData.cx - playerPos.x, chunk.userData.cz - playerPos.z);
-      chunk.visible = d <= radius;
+      const u = chunk.userData;
+      if (high) {
+        chunk.visible = Math.hypot(u.cx - playerPos.x, u.cz - playerPos.z) <= 2200;
+        continue;
+      }
+      // Low profile: measured to the nearest edge of what the tile really holds, so a tile whose
+      // closest house is 800 m off is not drawn just because its centre is within range
+      if (u.boxed !== chunk.children.length) {
+        u.boxed = chunk.children.length;
+        u.box = new THREE.Box3().setFromObject(chunk);
+      }
+      const dx = Math.max(u.box.min.x - playerPos.x, 0, playerPos.x - u.box.max.x);
+      const dz = Math.max(u.box.min.z - playerPos.z, 0, playerPos.z - u.box.max.z);
+      chunk.visible = Math.hypot(dx, dz) <= 620;
     }
   }
 

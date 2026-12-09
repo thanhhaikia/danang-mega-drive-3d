@@ -4,7 +4,7 @@
 
 - GPS Mỹ Khê: một định nghĩa duy nhất `MYKHE_SPAWN` cho danh sách vùng (dịch chuyển, cột sáng GPS, kiểm tra tới đích, chấm minimap) và nút đồ thị GPS; chấm vùng trên bản đồ GPS đặt tại điểm spawn; tuyến GPS kết thúc đúng điểm spawn.
 - Reset: phím R và nút Reset dùng chung `resetPlayerCar()`: đưa xe về đường, sao truy nã về 0, tắt lửa/nước Cầu Rồng, giữ 3 giây bảo vệ.
-- Xe CSGT: model được vẽ trước một lần ngoài màn hình; đèn nóc không còn làm đổi số nguồn sáng (hết biên dịch lại shader khi xe xuất hiện); LOD gần 26.000 tam giác/xe nhờ hàn đỉnh trước khi giản lược (Mazda 3 trước đây 476.000); LOD xa của xe AI 4.000 tam giác.
+- Xe CSGT: model được vẽ trước một lần ngoài màn hình; đèn nóc không còn làm đổi số nguồn sáng (hết biên dịch lại shader khi xe xuất hiện); LOD gần 26.000 tam giác/xe nhờ hàn đỉnh trước khi giản lược (Mazda 3 trước đây 476.000); LOD xa của xe AI 4.000 tam giác. Ở mức đồ họa thấp, ô bản đồ 900 m bị ẩn khi mép gần nhất của nhà/đường trong ô cách xe hơn 620 m (trước đây tính theo tâm ô, 1.250 m).
 - Ban đêm tối thật (ánh trời 0,14, trăng 0,22, HDRI 0,3); hạt lửa/nước `frustumCulled=false`.
 - Kính chắn gió xe dựng sẵn và chụp đèn nóc CSGT: `depthWrite=false`.
 - Review PR: ngã tư không còn kẹt vì hàng xe ngược chiều; cầu Sông Hàn chờ xe đang lăn tới; xe máy không giữ camera nắp capo của ô tô trước; tuyến GPS kết thúc tại điểm spawn.
