@@ -90,9 +90,9 @@ const TRAFFIC_LOOPS = [
 ];
 
 // QL1A lanes, metres to the right of the traffic loop line of each carriageway
-const HW_LEFT_LANE = -1.0;
-const HW_RIGHT_LANE = 2.8;
-const HW_MOTO_LANE = 5.2;
+const HW_LEFT_LANE = -3.2;
+const HW_RIGHT_LANE = 0.9;
+const HW_MOTO_LANE = 5.0;
 
 let sharedSedanBodyGeo = null;
 let sharedSedanCabinGeo = null;
@@ -1270,7 +1270,7 @@ export class TrafficAndPoliceSystem {
       if (Math.abs(a) > 90) return;
       const l = (ox - from[0]) * -dz + (oz - from[1]) * dx;
       for (let k = 0; k < 2; k++) {
-        if (Math.abs(l - LANE[k]) > 1.8) continue;
+        if (Math.abs(l - LANE[k]) > 2.3) continue; // half a 4.1 m lane + what a car body overhangs
         if (a > 0 && a < ahead[k][0]) ahead[k] = [a, speed];
         if (a <= 0 && -a < behind[k][0]) behind[k] = [-a, speed];
       }
