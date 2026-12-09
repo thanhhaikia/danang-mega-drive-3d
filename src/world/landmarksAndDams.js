@@ -658,16 +658,19 @@ export class LandmarksAndDams {
 
     // Dragon water jet: off until key G turns it on
     if (this.spillwayOpen) {
-      let wet = 0;
+      // Drops leave at a steady rate that keeps the whole pool spread along the jet, whatever the frame time
+      const rate = this.spillwayParticles.length / WATER_JET_FLIGHT_S;
+      this.waterEmit = Math.min((this.waterEmit ?? 0) + dt * rate, this.spillwayParticles.length);
       for (const sp of this.spillwayParticles) {
-        if (sp.life <= 0) {
-          sp.mesh.visible = true;
-          sp.life = WATER_JET_FLIGHT_S;
-          sp.maxLife = sp.life;
-          // Drops ride the same parabola as the jet; `vel` is how fast each one drifts off its axis
-          sp.vel.set((Math.random() - 0.5) * 0.8, (Math.random() - 0.5) * 0.8, (Math.random() - 0.5) * 0.8);
-          if (++wet >= 2) break;
-        }
+        if (this.waterEmit < 1) break;
+        if (sp.life > 0) continue;
+        this.waterEmit -= 1;
+        sp.mesh.visible = true;
+        sp.maxLife = WATER_JET_FLIGHT_S;
+        // A drop owed from earlier in this frame starts that far along the curve
+        sp.life = WATER_JET_FLIGHT_S - this.waterEmit / rate;
+        // Drops ride the same parabola as the jet; `vel` is how fast each one drifts off its axis
+        sp.vel.set((Math.random() - 0.5) * 0.8, (Math.random() - 0.5) * 0.8, (Math.random() - 0.5) * 0.8);
       }
       this.waterJet.visible = true;
       this.spillwayMistMesh.visible = true;
