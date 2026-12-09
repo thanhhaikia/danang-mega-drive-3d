@@ -159,6 +159,10 @@ const hud = new GpsMapAndTouchHUD({
   },
   onMapTeleport: (x, z, name) => {
     const spot = teleportPlayer(x, z);
+    // The old route started where the car was
+    activeGpsRegion = null;
+    activeGpsPath = [];
+    gpsBeacon.visible = false;
     hud.showBanner(`ĐÃ DỊCH CHUYỂN TỚI: ${name ?? spot.road ?? 'làn đường gần nhất'}`, '#34d399');
   },
   onClearGps: () => {
