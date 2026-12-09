@@ -148,6 +148,9 @@ export function planParkingLots(net, buildings, spawns) {
   net.treeSpots = net.treeSpots.filter((p) => !inFront(p));
   net.lampSpots = net.lampSpots.filter((p) => !inFront(p));
   net.signSpots = net.signSpots.filter((p) => !inFront(p));
+  net.poleRuns = net.poleRuns
+    .map((run) => run.filter(([x, z]) => !inFront({ x, z })))
+    .filter((run) => run.length >= 2);
   for (const l of lots) net.signSpots.push(l.sign);
 
   for (const l of lots) emitLot(net, l);
