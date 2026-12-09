@@ -95,6 +95,7 @@ export const SPAWN_CLEAR_RADIUS = 4;
 const CSGT_STOP_GAP = 8;
 const CSGT_BRAKE = 6; // m/s²
 const CSGT_QUEUE_GAP = 7; // between two cruisers, centre to centre
+const CSGT_QUEUE_LANE = 2.6; // half-width of the path a cruiser has to find clear
 const CSGT_PIT_CLOSING = 4; // m/s
 const CSGT_STANDING_SPEED = 1.5; // m/s
 const HW_LEFT_LANE = -3.2;
@@ -2320,7 +2321,9 @@ export class TrafficAndPoliceSystem {
           const qx = q.body.position.x - p.body.position.x;
           const qz = q.body.position.z - p.body.position.z;
           const dq = Math.hypot(qx, qz);
+          // Only a cruiser in this one's path: ahead of it and within a car's width of its line
           if (dq > 30 || qx * Math.cos(p.yaw) - qz * Math.sin(p.yaw) <= 0) continue;
+          if (Math.abs(qx * Math.sin(p.yaw) + qz * Math.cos(p.yaw)) > CSGT_QUEUE_LANE) continue;
           if (Math.hypot(pPos.x - q.body.position.x, pPos.z - q.body.position.z) >= distToPlayer) continue;
           cap = Math.min(cap, Math.max(0, q.currentSpeed) + Math.sqrt(2 * CSGT_BRAKE * Math.max(0, dq - CSGT_QUEUE_GAP)));
         }
