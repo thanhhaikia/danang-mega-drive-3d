@@ -1023,7 +1023,7 @@ export class GpsMapAndTouchHUD {
       ctx.font = 'bold 11px "Segoe UI", sans-serif';
       ctx.textAlign = 'center';
       for (const r of REGIONS) {
-        const [rx, rz] = toMap(r.center.x, r.center.z);
+        const [rx, rz] = toMap(r.spawn.x, r.spawn.z);
         ctx.fillStyle = r.color;
         ctx.beginPath();
         ctx.arc(rx, rz, 5.5, 0, Math.PI * 2);

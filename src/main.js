@@ -138,11 +138,7 @@ const hud = new GpsMapAndTouchHUD({
       '#2dd4bf'
     );
   },
-  onResetCar: () => {
-    playerCar.respawnNearestRoad();
-    trafficSystem.startResetGuard();
-    hud.showBanner('ĐÃ ĐƯA XE TRỞ LẠI ĐƯỜNG CHÍNH', '#38bdf8');
-  },
+  onResetCar: () => resetPlayerCar(),
   onSelectGpsRegion: (regionId) => {
     const region = REGIONS.find((r) => r.id === regionId);
     if (!region) return;
@@ -169,6 +165,14 @@ const hud = new GpsMapAndTouchHUD({
     gpsBeacon.visible = false;
   },
 });
+
+/** The one reset path, for key R and the Reset button: car back on the road, wanted level 0, dragon fire/water off, 3 s of police hold. */
+function resetPlayerCar() {
+  playerCar.respawnNearestRoad();
+  trafficSystem.startResetGuard();
+  landmarks.stopDragonShows();
+  hud.showBanner('ĐÃ ĐƯA XE TRỞ LẠI ĐƯỜNG CHÍNH', '#38bdf8');
+}
 
 function applyRealisticAtmosphere(mode) {
   hdriEnv.setAtmosphere(mode);
@@ -380,7 +384,35 @@ function animate(now) {
   renderFrame(now);
 }
 
+// CSGT cruisers stay hidden until a pursuit starts. Once their models are in, draw them once in
+// front of the camera through the real pipeline (same lights, fog and render targets), so their
+// shaders, buffers and textures are ready before the first chase. The frame drawn right after
+// in the same tick replaces the picture, so this pass never reaches the screen.
+let policeWarm = false;
+function prewarmPolice() {
+  if (!trafficSystem.policePool.every((p) => p.mesh.userData.modelReady)) return;
+  policeWarm = true;
+  const ahead = camera.getWorldDirection(new THREE.Vector3());
+  const saved = trafficSystem.policePool.map((p, k) => {
+    const lod = p.mesh.userData.lod;
+    const state = [p.mesh.visible, lod.nearGroup.visible, lod.farMesh?.visible, p.mesh.position.clone()];
+    p.mesh.visible = lod.nearGroup.visible = true;
+    if (lod.farMesh) lod.farMesh.visible = true;
+    p.mesh.position.copy(camera.position).addScaledVector(ahead, 14 + k * 5);
+    p.mesh.updateMatrixWorld(true);
+    return state;
+  });
+  postFx.render(0);
+  trafficSystem.policePool.forEach((p, k) => {
+    const lod = p.mesh.userData.lod;
+    [p.mesh.visible, lod.nearGroup.visible] = saved[k];
+    if (lod.farMesh) lod.farMesh.visible = saved[k][2];
+    p.mesh.position.copy(saved[k][3]);
+  });
+}
+
 function renderFrame(now) {
+  if (!policeWarm) prewarmPolice();
   // The simulation step is clamped; the QA overlay reports the real frame time
   const frameDt = Math.max(0.001, (now - lastTime) / 1000);
   const rawDt = Math.min(0.05, frameDt);
@@ -399,10 +431,14 @@ requestAnimationFrame(animate);
 // Test hooks, in dev and in the static build:
 //   ?spawn=x,z,yawDeg  ?cam=0..2  ?clean (no HUD)  ?qa (F3 overlay open)  ?low (low graphics)
 window.__game = {
-  renderer, scene, camera, world, playerCar, trafficSystem, mapBuilder, streetscape, landmarks, hud, hdriEnv, postFx, qa,
+  THREE, renderer, scene, camera, world, playerCar, trafficSystem, mapBuilder, streetscape, landmarks, hud, hdriEnv, postFx, qa,
   simulate,
   teleportPlayer,
   /** Runs one full frame (simulation + render) `dt` seconds after the previous one; for headless profiling. */
+  resetPlayerCar,
+  get policeWarm() {
+    return policeWarm;
+  },
   frame: (dt = 1 / 30) => renderFrame(lastTime + dt * 1000),
   paused: false,
   /** Headless physics smoke test (see scripts/physics-smoke.mjs). Rendering is paused while it runs. */

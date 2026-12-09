@@ -25,6 +25,10 @@ export const SAT_BOUNDS = {
   maxZ: 2859.74,
 };
 
+// Mỹ Khê GPS point: the one definition read by the region list (teleport, beacon, arrival check,
+// minimap marker) and by the GPS road graph
+export const MYKHE_SPAWN = Object.freeze({ x: 1907, y: 1.1, z: -420, yaw: 0.235 }); // nose square to the shoreline, sea ahead
+
 export const REGIONS = [
   {
     id: 'caurong',
@@ -50,7 +54,7 @@ export const REGIONS = [
     shortName: '3. Biển Mỹ Khê',
     color: '#22d3ee',
     center: { x: 1960, z: -320 },
-    spawn: { x: 1907, y: 1.1, z: -420, yaw: 0.235 }, // nose square to the shoreline, sea ahead
+    spawn: MYKHE_SPAWN,
     desc: 'Cung đường biển Võ Nguyên Giáp chạy dọc dãy cao ốc Wyndham Soleil, Mường Thanh, Nobu.',
   },
   {
@@ -375,7 +379,7 @@ const GPS_NODES = {
   caurong_e: { x: 435, z: -20 },
   vvk_mid: { x: 1150, z: -55 },
   mykhe_vvk: { x: 1860, z: -90 },
-  mykhe_mid: { x: 1910, z: -420 },
+  mykhe_mid: { x: MYKHE_SPAWN.x, z: MYKHE_SPAWN.z },
   mykhe_pvd: { x: 1850, z: -1030 },
   mykhe_south: { x: 2150, z: 980 },
   songhan_w: { x: -315, z: -1188 },
@@ -1098,9 +1102,9 @@ export class MergedMapBuilder {
       this.scene.fog = new THREE.FogExp2(0x0a1222, 0.0007);
       this.hemiLight.color.setHex(0x5b7db1);
       this.hemiLight.groundColor.setHex(0x0b101d);
-      this.hemiLight.intensity = 0.3;
+      this.hemiLight.intensity = 0.14;
       this.sunLight.color.setHex(0x8bb8ff);
-      this.sunLight.intensity = 0.55;
+      this.sunLight.intensity = 0.22;
       if (this.buildingMat) this.buildingMat.emissiveIntensity = 1.05;
       if (this.waterMat) this.waterMat.color.setHex(0x071a30);
     }

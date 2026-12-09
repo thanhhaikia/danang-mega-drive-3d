@@ -17,6 +17,7 @@ import {
   buildNormalizedCarInstance,
   optimizeCarHolder,
   AI_CAR_LOD,
+  POLICE_CAR_LOD,
   CAR_BRANDS,
   loadCarGltf,
   loadCarModelForSpec,
@@ -259,6 +260,7 @@ export function createAuthenticCsgtLightbar(barSpanZ = 1.08) {
     metalness: 0.05,
     transparent: true,
     opacity: 0.55,
+    depthWrite: false,
     clearcoat: 1.0,
   });
   const clearBlueShellMat = new THREE.MeshPhysicalMaterial({
@@ -267,6 +269,7 @@ export function createAuthenticCsgtLightbar(barSpanZ = 1.08) {
     metalness: 0.05,
     transparent: true,
     opacity: 0.55,
+    depthWrite: false,
     clearcoat: 1.0,
   });
 
@@ -350,6 +353,9 @@ export function createAuthenticCsgtLightbar(barSpanZ = 1.08) {
 
   const lightBeacon = new THREE.PointLight(0x3b82f6, 0, 22, 1.6);
   lightBeacon.position.set(0, 0.35, 0);
+  // Hidden lights are not counted by the renderer: a cruiser turning up must not change the
+  // light count, which would recompile every lit shader in view
+  lightBeacon.visible = false;
   barGroup.add(lightBeacon);
 
   return {
@@ -625,6 +631,7 @@ export function createVehicleMesh(kind, colorHex, index = 0) {
       roughness: 0.08,
       transparent: true,
       opacity: 0.60,
+      depthWrite: false,
     });
 
     const lowerBody = new THREE.Mesh(new THREE.BoxGeometry(7.6, 1.35, 2.38), busMat);
@@ -702,6 +709,7 @@ export function createVehicleMesh(kind, colorHex, index = 0) {
       roughness: 0.1,
       transparent: true,
       opacity: 0.58,
+      depthWrite: false,
     });
 
     const cab = new THREE.Mesh(new THREE.BoxGeometry(2.05, 2.0, 2.2), cabMat);
@@ -815,13 +823,14 @@ export function createVehicleMesh(kind, colorHex, index = 0) {
         const built = optimizeCarHolder(
           buildNormalizedCarInstance(gltf, { ...modelSpec, defaultColor: 0xf8fafc, groundOffsetY: 0.02, glassOpacity: AI_GLASS_OPACITY }),
           `${patrolSpec.id}|police`,
-          AI_CAR_LOD
+          POLICE_CAR_LOD
         );
         seatDriver(built.holder.userData.nearGroup, createDriverSilhouette(), patrolSpec);
         group.add(built.holder);
         group.remove(fallbackCarHolder);
         group.userData.lod = { ...built.holder.userData, near: null };
         setCarLod(group, 0);
+        group.userData.modelReady = true;
         const { lightRefs } = attachRaycastClampedCsgtKit(group, built.holder, index, false);
         if (lightRefs) {
           strobeCtrl.redMat = lightRefs.redEmitterMat;
@@ -1591,6 +1600,13 @@ export class TrafficAndPoliceSystem {
   startResetGuard() {
     this.resetGuard = RESET_GUARD_S;
     this.playerBumpTimer = 0;
+    const prev = this.wantedStars;
+    this.wantedStars = 0;
+    this.heatPoints = 0;
+    this.evadeTimer = 0;
+    this.isEvading = false;
+    this._clearRoadblock();
+    if (prev > 0 && this.onWantedChanged) this.onWantedChanged(0, false);
   }
 
   onPlayerCollision(impactSpeed, hitBody) {
@@ -2146,6 +2162,7 @@ export class TrafficAndPoliceSystem {
         }
         if (sc.lightBeacon) {
           sc.lightBeacon.intensity = chasing && this.qualityProfile === 'high' && i < 2 ? 20 : 0;
+          sc.lightBeacon.visible = sc.lightBeacon.intensity > 0;
           sc.lightBeacon.color.setHex(redOn ? 0xff2222 : 0x0088ff);
         }
       }

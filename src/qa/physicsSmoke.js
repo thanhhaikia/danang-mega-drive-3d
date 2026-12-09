@@ -418,12 +418,15 @@ export async function runPhysicsSmoke(game, { onLog = () => {}, only = null } = 
     });
     body.removeEventListener('collide', onHit);
     record(
-      'R: 3 s guard, cruisers within 25 m hold',
-      !hit && fastest < 2.8 && ts.wantedStars === stars && playerCar.health >= 99,
+      'R: wanted cleared, 3 s guard, cruisers within 25 m hold',
+      !hit && fastest < 2.8 && stars === 0 && ts.wantedStars === 0 && playerCar.health >= 99,
       `hit=${hit} fastestCruiser<=25m=${(fastest * 3.6).toFixed(1)} km/h closest=${closest.toFixed(1)} m stars=${stars}->${ts.wantedStars} health=${playerCar.health.toFixed(0)}`
     );
 
     // Clean driving: one star off after the quiet period, then one more every 10 s
+    ts.resetGuard = 0;
+    ts.addHeat(260, 'QA');
+    const refilled = ts.wantedStars;
     const why = [];
     const addHeat = ts.addHeat.bind(ts);
     ts.addHeat = (amount, reason) => {
@@ -437,7 +440,7 @@ export async function runPhysicsSmoke(game, { onLog = () => {}, only = null } = 
       if (ts.wantedStars !== trail[trail.length - 1]) trail.push(ts.wantedStars);
     }
     const stepwise = trail.every((v, i) => i === 0 || v === trail[i - 1] - 1);
-    record('wanted level fades while clean', ts.wantedStars === 0 && stepwise && trail.length >= 3, `stars ${trail.join(' -> ')}${why.length ? ` heat: ${why.join(', ')}` : ''}`);
+    record('wanted level fades while clean', refilled >= 3 && ts.wantedStars === 0 && stepwise && trail.length >= 3, `stars ${trail.join(' -> ')}${why.length ? ` heat: ${why.join(', ')}` : ''}`);
     ts.addHeat = addHeat;
     ts.resetPursuit();
   }
@@ -583,6 +586,7 @@ export async function runPhysicsSmoke(game, { onLog = () => {}, only = null } = 
       blocker.body.collisionResponse = true;
       blocker.currentSpeed = 0;
       blocker.knockedTimer = 1e9; // stays where it is put
+      blocker.yaw = yaw; // queued in the exit, facing the way the tested car travels
       blocker.body.position.set(g.x + g.dx * (g.box + 4) - g.dz * lane, map.getElevationAt(g.x, g.z) + 0.3, g.z + g.dz * (g.box + 4) + g.dx * lane);
       blocker.body.velocity.set(0, 0, 0);
       blocker.body.type = 2; // static while it blocks

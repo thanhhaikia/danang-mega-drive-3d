@@ -199,6 +199,7 @@ export class LandmarksAndDams {
       });
       const m = new THREE.Mesh(fireGeo, mat);
       m.visible = false;
+      m.frustumCulled = false; // the plume must not vanish as the camera turns
       this.scene.add(m);
       this.dragonFireParticles.push({ mesh: m, life: 0, maxLife: 1, vel: new THREE.Vector3() });
     }
@@ -211,6 +212,7 @@ export class LandmarksAndDams {
         new THREE.MeshBasicMaterial({ color: 0xbfe3fb, transparent: true, opacity: 0, depthWrite: false, fog: false })
       );
       m.visible = false;
+      m.frustumCulled = false;
       this.scene.add(m);
       this.spillwayParticles.push({ mesh: m, life: 0, maxLife: 1, vel: new THREE.Vector3() });
     }
@@ -546,6 +548,19 @@ export class LandmarksAndDams {
     this.songHanOpen = forceState !== null ? forceState : !this.songHanOpen;
     this.songHanHold = 0;
     return this.songHanOpen;
+  }
+
+  /** Reset: fire and water off at once, the next automatic show starts from a full timer. */
+  stopDragonShows() {
+    this.dragonFireActiveTime = 0;
+    this.dragonFireTimer = 17.0;
+    this.dragonFireLight.intensity = 0;
+    for (const p of [...this.dragonFireParticles, ...this.spillwayParticles]) {
+      p.life = 0;
+      p.mesh.visible = false;
+    }
+    if (this.spillwayOpen) this.triggerSpillway(false);
+    this.spillwayTimer = 25.0;
   }
 
   triggerDragonFire() {

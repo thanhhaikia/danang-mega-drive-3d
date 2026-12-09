@@ -379,7 +379,9 @@ function prepareForMerge(geo, matrix, needsColor) {
 const lodGeometryCache = new Map();
 
 /** Triangle budgets of an AI car: per-material meshes up close, one flat-coloured mesh beyond. */
-export const AI_CAR_LOD = { nearTris: 70000, nearError: 0.006, farTris: 9000, farError: 0.04 };
+export const AI_CAR_LOD = { nearTris: 70000, nearError: 0.006, farTris: 4000, farError: 0.05 };
+// CSGT cruisers arrive several at a time right next to the player: a tighter near budget
+export const POLICE_CAR_LOD = { nearTris: 26000, nearError: 0.012, farTris: 4000, farError: 0.05 };
 
 const farLodMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.42, metalness: 0.25 });
 const averageColourCache = new WeakMap();
@@ -552,7 +554,15 @@ export function optimizeCarHolder(built, cacheKey, lodBudget = null) {
     const near = new Map();
     const farParts = [];
     for (const [key, geo] of cached) {
-      near.set(key, keepNear < 1 ? simplifyGeometry(geo, triangleCount(geo) * keepNear, lodBudget.nearError) : geo);
+      let nearGeo = geo;
+      if (keepNear < 1) {
+        const want = triangleCount(geo) * keepNear;
+        nearGeo = simplifyGeometry(geo, want, lodBudget.nearError);
+        // Models made of unwelded triangles do not collapse edge by edge: weld their vertices first
+        if (triangleCount(nearGeo) > want * 1.5) nearGeo = simplifyGeometry(geo, want, lodBudget.nearError, false, true);
+        if (triangleCount(nearGeo) > want * 1.5) nearGeo = simplifyGeometry(geo, want, lodBudget.nearError, true);
+      }
+      near.set(key, nearGeo);
       const material = buckets.get(key)?.material;
       if (!material || key.endsWith('|cabin')) continue;
       const light = simplifyGeometry(geo, triangleCount(geo) * keepFar, lodBudget.farError, true);
