@@ -604,7 +604,7 @@ export class RealRoadNetwork {
    * Right-hand lane spots on the streets nearest (x, z), nearest street first. Each street is
    * walked outwards from its closest point in `step` m steps, so the caller can take the first free spot.
    */
-  laneSpotsNear(x, z, { reach = Infinity, step = 5, span = 80, minRank = 2, streets = 5 } = {}) {
+  laneSpotsNear(x, z, { reach = Infinity, step = 5, span = 80, minRank = 1, streets = 5 } = {}) {
     const near = [];
     for (const road of this.roads) {
       if (road.rank < minRank || road.isLink || road.halfW < 2.6 || road.length < 14) continue;
