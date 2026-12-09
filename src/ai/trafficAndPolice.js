@@ -1265,6 +1265,8 @@ export class TrafficAndPoliceSystem {
       const [x, z] = pts[i];
       const y = this.map.getElevationAt(x, z);
       if (y <= WATER_LEVEL + 0.5 || this.map.getSurfaceType(x, z) === 'Water') continue;
+      // Never onto the Sông Hàn swing span: it may be turned away from the road
+      if (Math.hypot(x - SONG_HAN_PIVOT.x, z - SONG_HAN_PIVOT.z) < SWING_HALF_SPAN + 6) continue;
       if (this._blocked(x, z, 1.5)) continue;
       const taken = [...this.trafficPool, ...this.policePool].some(
         (u) => u.active && Math.hypot(u.body.position.x - x, u.body.position.z - z) < 4.6 + 1.5
