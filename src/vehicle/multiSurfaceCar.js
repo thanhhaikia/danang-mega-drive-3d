@@ -207,7 +207,6 @@ export class MultiSurfaceCar {
 
     this.chassisBody.addEventListener('collide', (e) => {
       const relVel = Math.abs(e.contact.getImpactVelocityAlongNormal());
-      const touchedCsgtAt = e.body.isCsgt ? this.gameTime * 1000 : null;
       if (relVel > 3.5) {
         const norm = Math.min(1, (relVel - 3.5) / 24);
         // One hit costs at most 12 points and the next one counts 0.6 s later, so grinding along
@@ -216,7 +215,7 @@ export class MultiSurfaceCar {
         const now = this.gameTime * 1000;
         const brush = e.body.mass === 0 && this.chassisBody.velocity.length() * 3.6 < DAMAGE_MIN_KMH;
         // A cruiser leaning on the car is one hit: nothing more until it has let go for CSGT_CONTACT_GAP_MS
-        const leaning = e.body.isCsgt && now - (this.csgtTouchAt ?? -Infinity) < CSGT_CONTACT_GAP_MS;
+        const leaning = e.body.isCsgt && now - (e.body.playerTouchAt ?? -Infinity) < CSGT_CONTACT_GAP_MS;
         if (!brush && !leaning && now - this.lastDamageAt >= DAMAGE_COOLDOWN_MS) {
           this.lastDamageAt = now;
           this.lastDamage = Math.min(DAMAGE_CAP, norm * 13);
@@ -228,7 +227,7 @@ export class MultiSurfaceCar {
         }
         if (this.onImpact) this.onImpact(relVel, e.body);
       }
-      if (touchedCsgtAt !== null) this.csgtTouchAt = touchedCsgtAt;
+      if (e.body.isCsgt) e.body.playerTouchAt = this.gameTime * 1000;
     });
 
     this.vehicle = new CANNON.RaycastVehicle({
@@ -715,6 +714,11 @@ export class MultiSurfaceCar {
 
   update(dt, elapsed, input, surfaceType, isSongHanOpen, isDeoLe) {
     this.gameTime = elapsed;
+    // 'collide' fires only when a contact begins: keep each cruiser's last-touch time fresh while it leans on the car
+    for (const c of this.world.contacts) {
+      const other = c.bi === this.chassisBody ? c.bj : c.bj === this.chassisBody ? c.bi : null;
+      if (other?.isCsgt) other.playerTouchAt = elapsed * 1000;
+    }
     const pos = this.chassisBody.position;
     const vel = this.chassisBody.velocity;
 
