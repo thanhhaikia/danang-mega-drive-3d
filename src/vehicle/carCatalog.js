@@ -107,6 +107,7 @@ export const CAR_BRANDS = [
     torque: 10800,
     nitroTorque: 17000,
     defaultColor: 0xdc2626, // Rosso Corsa
+    glassOpacity: 0.4, // open car: the driver has to show through the windscreen
     plate: '43A - 888.88',
     frontHint: 'wheel_fl',
     rearHint: 'wheel_rl',
@@ -789,7 +790,8 @@ export function buildNormalizedCarInstance(gltf, spec) {
         }
         return restyled.get(m);
       }
-      const seeThrough = (m.transparent && m.opacity < 0.9) || m.transmission > 0;
+      // Some exports mark glass opaque and only keep its alpha: go by the name there
+      const seeThrough = (m.opacity < 0.9 && (m.transparent || /glass|window|windshield/i.test(matName))) || m.transmission > 0;
       if (seeThrough && !LAMP_GLASS.test(matName) && !LAMP_GLASS.test(meshName)) {
         // Smoked window glass: hides most of the cabin and costs no transmission pass
         if (!restyled.has(m)) {

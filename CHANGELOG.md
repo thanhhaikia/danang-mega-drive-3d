@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.6.0 – PR #5 (phụ lục 3)
+
+- Cứu hộ: xe rơi nước/kẹt được đưa về waypoint giao thông gần nhất cao hơn mặt nước 0,5 m, cách tường/cây 1,5 m và không có xe AI; cứu hộ lần 2 trong 5 giây đưa về điểm neo vùng gần nhất. Mỗi lần đều có banner.
+- Vòng lặp: bỏ giới hạn 50 ms mỗi khung; khung chậm được chạy bù bằng các lát 1/30 s (2 bước vật lý 1/60 s), tối đa 8 lát. F3 thêm CPU, rAF và số bước mỗi khung.
+- Hư hại: mỗi cú đâm trừ tối đa 12, cách nhau 0,6 s; quệt tường/cây dưới 12 km/h không trừ.
+- Đèn pha tắt ban ngày, bật lúc hoàng hôn và đêm.
+- VF 3: biển số che biển gốc của model, thêm đèn hậu sáng. Ferrari: kính chắn gió trong để thấy tài xế. Lửa nitro bám đuôi theo chiều dài từng xe.
+- Người đi bộ sang đường trên vạch có đèn, chỉ bước xuống khi làn xe bị cắt đang đỏ đủ lâu để qua hết.
+- Xe máy AI bị giữ ở đèn đỏ xếp sau xe đang chờ thay vì len lên.
+
 ## v0.6.0 – PR #5 (HOTFIX P0)
 
 - GPS Mỹ Khê: một định nghĩa duy nhất `MYKHE_SPAWN` cho danh sách vùng (dịch chuyển, cột sáng GPS, kiểm tra tới đích, chấm minimap) và nút đồ thị GPS; chấm vùng trên bản đồ GPS đặt tại điểm spawn; tuyến GPS kết thúc đúng điểm spawn.

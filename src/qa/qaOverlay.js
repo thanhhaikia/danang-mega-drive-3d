@@ -122,6 +122,8 @@ export class QaOverlay {
       fps: 1000 / this.frameMs,
       frameMs: this.frameMs,
       stepMs: this.stepMs,
+      cpuMs: this.cpuMs ?? 0,
+      subSteps: this.subSteps ?? 0,
       calls: this.stats.calls,
       triangles: this.stats.triangles,
       activeColliders,
@@ -141,8 +143,10 @@ export class QaOverlay {
     };
   }
 
-  update(rawDt, stepMs) {
+  update(rawDt, stepMs, subSteps = 0, cpuMs = 0) {
     this.frameMs += (rawDt * 1000 - this.frameMs) * 0.08;
+    this.cpuMs = (this.cpuMs ?? cpuMs) + (cpuMs - (this.cpuMs ?? cpuMs)) * 0.08;
+    this.subSteps = subSteps;
     this.stepMs += (stepMs - this.stepMs) * 0.08;
     this.refresh -= rawDt;
     if (this.refresh > 0) return;
@@ -152,7 +156,8 @@ export class QaOverlay {
     if (!this.visible) return;
     this.el.textContent = [
       `Danang Mega Drive 3D v${s.version}+${s.sha}`,
-      `FPS ${s.fps.toFixed(1)}   khung ${s.frameMs.toFixed(1)} ms   vật lý ${s.stepMs.toFixed(2)} ms/bước`,
+      `FPS ${s.fps.toFixed(1)}   rAF ${s.frameMs.toFixed(1)} ms   CPU ${s.cpuMs.toFixed(1)} ms`,
+      `vật lý ${s.stepMs.toFixed(2)} ms/lát   ${s.subSteps} bước 1/60 s mỗi khung`,
       `draw calls ${s.calls}   tam giác ${(s.triangles / 1000).toFixed(0)}k`,
       `collider gần xe ${s.activeColliders} (${s.activeShapes} khối)   tổng body ${s.worldBodies}`,
       `biển báo ≤45 m ${s.signsNear}   đã đổ ${s.signsDown}   xe AI ${s.traffic}`,

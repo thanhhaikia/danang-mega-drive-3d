@@ -18,6 +18,10 @@ import { attachRaycastClampedCsgtKit, createVehicleMesh } from '../ai/trafficAnd
 
 export const loadFerrariModel = () => loadCarGltf('/models/ferrari.glb');
 
+export const DAMAGE_CAP = 12;
+export const DAMAGE_COOLDOWN_MS = 600;
+export const DAMAGE_MIN_KMH = 12;
+
 export const SURFACE_PROFILES = {
   UrbanHighwayAsphalt: { gripF: 3.55, gripR: 3.15, drag: 5, bump: 0, smokeColor: 0xe2e8f0, label: 'NHỰA ĐÔ THỊ ĐÀ NẴNG' },
   MountainPassAsphalt: { gripF: 3.1, gripR: 2.55, drag: 6, bump: 0, smokeColor: 0xcbd5e1, label: 'ĐÈO SƠN TRÀ' },
@@ -116,6 +120,9 @@ export class MultiSurfaceCar {
     this.speedKmh = 0;
     this.steerAngle = 0;
     this.health = 100;
+    this.gameTime = 0;
+    this.lastDamageAt = -Infinity;
+    this.lastDamage = 0;
 
     this.cameraMode = 0;
     this.camPos = new THREE.Vector3(-400, 4.2, 8);
@@ -169,7 +176,16 @@ export class MultiSurfaceCar {
       const relVel = Math.abs(e.contact.getImpactVelocityAlongNormal());
       if (relVel > 3.5) {
         const norm = Math.min(1, (relVel - 3.5) / 24);
-        this.health = Math.max(15, this.health - norm * 13);
+        // One hit costs at most 12 points and the next one counts 0.6 s later, so grinding along
+        // a shopfront is one impact, not sixty. Against walls, trees and poles a brush under
+        // 12 km/h costs nothing.
+        const now = this.gameTime * 1000;
+        const brush = e.body.mass === 0 && this.speedKmh < DAMAGE_MIN_KMH;
+        if (!brush && now - this.lastDamageAt >= DAMAGE_COOLDOWN_MS) {
+          this.lastDamageAt = now;
+          this.lastDamage = Math.min(DAMAGE_CAP, norm * 13);
+          this.health = Math.max(15, this.health - this.lastDamage);
+        }
         if (relVel > 9 && this.tougeScore > 0) {
           this.tougeScore = 0;
           this.tougeCombo = 1;
@@ -262,6 +278,7 @@ export class MultiSurfaceCar {
     beam.position.set(2.25, 0.15, 0);
     beam.target.position.set(18, -0.6, 0);
     this.chassisGroup.add(beam, beam.target);
+    this.headBeam = beam;
 
     const carKeyLight = new THREE.PointLight(0xffffff, 2.8, 10, 1.4);
     carKeyLight.position.set(-1.4, 2.5, 0);
@@ -375,6 +392,12 @@ export class MultiSurfaceCar {
       this.plateMesh.material.needsUpdate = true;
       this.plateMesh.position.x = -spec.lengthMeters * 0.5 + 0.06;
       this.plateMesh.position.y = spec.plateY ?? (spec.id === 'mercedes' ? -0.18 : -0.15);
+      // Nitro flames leave the tail of this body, whatever its length
+      const tail = -spec.lengthMeters * 0.5;
+      this.nitroFlames.forEach((flame, k) => {
+        flame.position.set(tail - 0.45, spec.isScooter ? -0.2 : -0.34, (k ? 1 : -1) * (spec.isScooter ? 0.07 : Math.min(0.46, spec.lengthMeters * 0.1)));
+      });
+      this.nitroLight.position.x = tail - 0.4;
       // Models with a plate baked into their texture get ours sized to cover it
       this.plateMesh.scale.setScalar(spec.plateScale ?? 1);
     }
@@ -432,6 +455,7 @@ export class MultiSurfaceCar {
             frontHeight: truck ? 0.72 : (spec.plateFrontY ?? null),
             scale: spec.plateScale ?? 1,
             frontScale: spec.plateFrontScale,
+            tailLamps: spec.tailLamps,
           });
         }
 
@@ -562,8 +586,26 @@ export class MultiSurfaceCar {
     this.camLook.set(x + fwdX * 4, y + 0.95, z + fwdZ * 4);
   }
 
+  /** Headlights follow the time of day. The light stays in the scene at intensity 0, so shaders are not rebuilt. */
+  setHeadlights(on) {
+    this.headBeam.intensity = on ? 40 : 0;
+  }
+
+  /**
+   * Puts the car back on a road: the nearest free traffic waypoint, or, when that did not help
+   * (a second rescue within 5 s), the nearest region spawn, which is a hand-checked safe place.
+   * Returns 'waypoint' or 'anchor'.
+   */
   respawnNearestRoad() {
     const p = this.chassisBody.position;
+    const now = this.gameTime * 1000;
+    this.rescueTimes = (this.rescueTimes ?? []).filter((t) => now - t < 5000);
+    this.rescueTimes.push(now);
+    const spot = this.rescueTimes.length < 2 && Number.isFinite(p.x + p.z) ? this.findRescuePoint?.(p) : null;
+    if (spot) {
+      this.teleportTo(spot.x, spot.y + 1.1 + 0.5, spot.z, spot.yaw);
+      return 'waypoint';
+    }
     let nearest = REGIONS[0].spawn;
     let best = Infinity;
     for (const r of REGIONS) {
@@ -574,6 +616,7 @@ export class MultiSurfaceCar {
       }
     }
     this.teleportTo(nearest.x, nearest.y + 0.5, nearest.z, nearest.yaw);
+    return 'anchor';
   }
 
   _applyAntiRollBar() {
@@ -607,6 +650,7 @@ export class MultiSurfaceCar {
   }
 
   update(dt, elapsed, input, surfaceType, isSongHanOpen, isDeoLe) {
+    this.gameTime = elapsed;
     const pos = this.chassisBody.position;
     const vel = this.chassisBody.velocity;
 
@@ -617,8 +661,8 @@ export class MultiSurfaceCar {
       pos.y < -1.25 ||
       (surfaceType === 'Water' && pos.y < 1.3)
     ) {
-      this.respawnNearestRoad();
-      if (this.onWaterRescue) this.onWaterRescue();
+      const kind = this.respawnNearestRoad();
+      if (this.onWaterRescue) this.onWaterRescue(kind);
       return;
     }
 

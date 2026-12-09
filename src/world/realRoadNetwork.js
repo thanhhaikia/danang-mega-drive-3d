@@ -629,6 +629,28 @@ export class RealRoadNetwork {
     return gates;
   }
 
+  /** Zebra crossings as kerb-to-kerb walking lines: ends 1 m onto each sidewalk, `tx, tz` the traffic direction. */
+  zebraCrossings() {
+    const out = [];
+    for (const road of this.roads) {
+      for (const c of road.crossings ?? []) {
+        const p = this._pointAt(road, (c.s0 + c.s1) / 2);
+        const r = road.halfW + 1;
+        out.push({
+          x0: p.x - p.nx * r,
+          z0: p.z - p.nz * r,
+          x1: p.x + p.nx * r,
+          z1: p.z + p.nz * r,
+          len: r * 2,
+          halfW: road.halfW,
+          tx: p.tx,
+          tz: p.tz,
+        });
+      }
+    }
+    return out;
+  }
+
   // ---------- paint ----------
   _findCrossings(road) {
     road.crossings = [];

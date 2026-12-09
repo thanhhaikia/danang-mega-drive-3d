@@ -372,6 +372,7 @@ export class VietnamStreetscape {
         this._buildDirectionBoards(net);
       });
       this._adoptSidewalkPaths(net.walkRuns);
+      this._adoptZebraPaths(net.zebraCrossings());
     });
   }
 
@@ -1269,6 +1270,31 @@ export class VietnamStreetscape {
     }
   }
 
+  /**
+   * Zebra crossings under a traffic light join the walking pool. A walker on one waits on the kerb
+   * and steps off only while the traffic it crosses has red for the whole way over.
+   */
+  _adoptZebraPaths(zebras) {
+    for (const z of zebras) {
+      const mx = (z.x0 + z.x1) / 2;
+      const mz = (z.z0 + z.z1) / 2;
+      if (this.signalFor(mx, mz, z.tx, z.tz, 0) === null) continue;
+      this.pedPaths.push({ ...z, laneHalf: 0.6, zebra: true });
+    }
+  }
+
+  /** May a walker standing on the kerb of this zebra start across now? */
+  _zebraWalk(ped, elapsed) {
+    const mx = (ped.x0 + ped.x1) / 2;
+    const mz = (ped.z0 + ped.z1) / 2;
+    const z = ped.zebra;
+    const need = (z.halfW * 2 + 1) / ped.speed;
+    return (
+      this.signalFor(mx, mz, z.tx, z.tz, elapsed) === 'R' &&
+      this.signalFor(mx, mz, z.tx, z.tz, elapsed + need) === 'R'
+    );
+  }
+
   _relocatePedestrian(ped, nearby) {
     if (nearby.length === 0) {
       ped.parked = true;
@@ -1277,10 +1303,14 @@ export class VietnamStreetscape {
     }
     const col = this.map.streetColliders;
     for (let attempt = 0; attempt < 6; attempt++) {
-      const path = nearby[Math.floor(Math.random() * nearby.length)];
+      // About one walker in eight heads for a signalled zebra when one is near
+      const zebras = attempt === 0 && Math.random() < 0.12 ? nearby.filter((p) => p.zebra) : [];
+      const pool = zebras.length ? zebras : nearby;
+      const path = pool[Math.floor(Math.random() * pool.length)];
       if (path.clear === undefined) this._clearWalkway(path, col);
       if (!path.clear) continue;
-      const t = Math.random();
+      // On a zebra they start on a kerb, never in the middle of the road
+      const t = path.zebra ? (Math.random() < 0.5 ? 0 : 1) : Math.random();
       const x = path.x0 + (path.x1 - path.x0) * t;
       const z = path.z0 + (path.z1 - path.z0) * t;
       // Keep walkers apart so they never stand inside one another
@@ -1295,6 +1325,8 @@ export class VietnamStreetscape {
       ped.z1 = path.z1;
       ped.segLen = path.len;
       ped.laneHalf = path.laneHalf;
+      ped.zebra = path.zebra ? path : null;
+      ped.dir = path.zebra ? (t === 0 ? 1 : -1) : ped.dir;
       ped.t = t;
       ped.yOffset = 0.16;
       ped.parked = false;
@@ -1314,6 +1346,14 @@ export class VietnamStreetscape {
     if (!col) return;
     const nx = -(path.z1 - path.z0) / path.len;
     const nz = (path.x1 - path.x0) / path.len;
+    if (path.zebra) {
+      // A zebra stays where it is painted: usable only if nothing stands on it or on its kerbs
+      for (let d = 0; path.clear && d <= path.len; d += 0.5) {
+        const u = d / path.len;
+        if (col.wallHit(path.x0 + (path.x1 - path.x0) * u, path.z0 + (path.z1 - path.z0) * u, 1.0)) path.clear = false;
+      }
+      return;
+    }
     const steps = Math.ceil(path.len / 0.8);
     const net = this.map.roadNetwork;
     for (const shift of [0, 0.4, -0.4, 0.8, -0.8]) {
@@ -1435,6 +1475,16 @@ export class VietnamStreetscape {
         const gap = (other.t - ped.t) * ped.dir * ped.segLen;
         if (gap > 0 && gap < 1.4) pace = Math.min(pace, other.speed * (gap < 0.9 ? 0.5 : 1));
       }
+      // Kerb of a zebra: wait for the walk phase. The kerb is the 1 m of sidewalk at each end.
+      ped.waiting = false;
+      if (ped.zebra) {
+        const kerb = 1 / ped.segLen;
+        const atStart = ped.dir > 0 ? ped.t <= kerb : ped.t >= 1 - kerb;
+        if (atStart && !this._zebraWalk(ped, elapsed)) {
+          ped.waiting = true;
+          pace = 0;
+        }
+      }
       ped.t += (ped.dir * pace * dt) / ped.segLen;
       if (ped.t > 1) {
         ped.t = 1;
@@ -1462,11 +1512,13 @@ export class VietnamStreetscape {
       const yaw = Math.atan2(-dz, dx);
       const groundY = this.map.getElevationAt(px, pz);
 
-      ped.root.position.set(px, groundY + (ped.yOffset || 0), pz);
+      // 0.16 m is the sidewalk; on the zebra itself the walker is down on the asphalt
+      const onRoad = ped.zebra && Math.abs(ped.t - 0.5) * ped.segLen < ped.zebra.halfW;
+      ped.root.position.set(px, groundY + (onRoad ? 0.02 : ped.yOffset || 0), pz);
       ped.root.rotation.y = yaw;
 
       if (ped.mixer) {
-        ped.mixer.update(dt);
+        if (!ped.waiting) ped.mixer.update(dt);
       } else {
         const swing = Math.sin(elapsed * (ped.speed * 4.4) + ped.phase) * 0.52;
         ped.legL.rotation.z = swing;

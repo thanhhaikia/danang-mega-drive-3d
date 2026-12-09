@@ -8,6 +8,7 @@ import {
   GARAGE_POS,
   getHanRiverEdges,
   SONG_HAN_PIVOT,
+  WATER_LEVEL,
 } from '../world/mergedMapBuilder.js';
 import {
   createCarDriverFigure,
@@ -861,6 +862,7 @@ export function createVehicleMesh(kind, colorHex, index = 0) {
           groundY: aiCarSpec.groundOffsetY,
           frontHeight: chosenBrand.procedural === 'truck' ? 0.72 : null,
           scale: chosenBrand.plateScale ?? 1,
+          tailLamps: chosenBrand.tailLamps,
         });
         group.add(built.holder);
         group.remove(fallbackCarHolder);
@@ -1245,6 +1247,35 @@ export class TrafficAndPoliceSystem {
     return Boolean(this.map.streetColliders?.wallHit(x, z, r));
   }
 
+  /**
+   * Nearest traffic waypoint a rescued car can be put on: dry (above the water by 0.5 m), 1.5 m
+   * clear of walls, trees and other vehicles. Returns null when nothing qualifies within reach.
+   */
+  nearestRescuePoint(pos, reach = 700) {
+    const found = [];
+    TRAFFIC_LOOPS.forEach((loop, idx) => {
+      const pts = this.routes?.[idx]?.[1] ?? loop;
+      for (let i = 0; i < pts.length; i++) {
+        const d = Math.hypot(pts[i][0] - pos.x, pts[i][1] - pos.z);
+        if (d < reach) found.push({ d, pts, i });
+      }
+    });
+    found.sort((a, b) => a.d - b.d);
+    for (const { pts, i } of found) {
+      const [x, z] = pts[i];
+      const y = this.map.getElevationAt(x, z);
+      if (y <= WATER_LEVEL + 0.5 || this.map.getSurfaceType(x, z) === 'Water') continue;
+      if (this._blocked(x, z, 1.5)) continue;
+      const taken = [...this.trafficPool, ...this.policePool].some(
+        (u) => u.active && Math.hypot(u.body.position.x - x, u.body.position.z - z) < 4.6 + 1.5
+      );
+      if (taken) continue;
+      const n = pts[(i + 1) % pts.length];
+      return { x, y, z, yaw: Math.atan2(-(n[1] - z), n[0] - x) };
+    }
+    return null;
+  }
+
   /** Builds street-following routes once the road network and its colliders exist. */
   _adoptRoutes() {
     const col = this.map.streetColliders;
@@ -1408,7 +1439,10 @@ export class TrafficAndPoliceSystem {
         const dz = other.body.position.z - pos.z;
         const ahead = dx * fx + dz * fz;
         if (ahead < 0 || ahead > nose + 7.5) continue;
-        if (Math.abs(dx * fz - dz * fx) >= width + 0.5) continue;
+        // A motorbike held at a light queues behind whatever already waits there, across the
+        // whole carriageway side: it does not filter past the cars to the front
+        const queueing = u.kind === 'moto' && u.atLight && Math.abs(other.currentSpeed ?? 0) < 1.5 && Math.cos((other.yaw || 0) - u.yaw) > 0.7;
+        if (Math.abs(dx * fz - dz * fx) >= (queueing ? 3.6 : width + 0.5)) continue;
         // Queueing behind traffic is a normal stop; nose to nose is a jam to recover from
         return Math.cos((other.yaw || 0) - u.yaw) > 0 ? 'follow' : 'wall';
       }
@@ -1967,6 +2001,7 @@ export class TrafficAndPoliceSystem {
         const fx = Math.cos(u.yaw);
         const fz = -Math.sin(u.yaw);
         const cap = this._junctionHold(u, fx, fz, elapsed);
+        u.atLight = cap !== null;
         if (cap !== null && cap < spd) {
           spd = cap;
           validStop = true;

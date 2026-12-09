@@ -211,7 +211,7 @@ const raycaster = new THREE.Raycaster();
 export function attachVietnamPlates(
   holder,
   text,
-  { height = 0.54, scale = 1, bg, fg, frontHeight = null, frontScale = null, groundY = null } = {}
+  { height = 0.54, scale = 1, bg, fg, frontHeight = null, frontScale = null, groundY = null, tailLamps = null } = {}
 ) {
   holder.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(holder);
@@ -263,5 +263,18 @@ export function attachVietnamPlates(
   );
   mesh.name = 'vn-plate';
   holder.add(mesh);
+  if (tailLamps) {
+    // Lit lenses over tail lamps the model only has as dark paint: `y` above the ground, `z` off centre
+    const lenses = [-1, 1].map((side) => {
+      const z = zMid + side * tailLamps.z;
+      const g = new THREE.PlaneGeometry(tailLamps.w, tailLamps.h);
+      g.rotateY(-Math.PI / 2);
+      g.translate((depthAt(-1, tailLamps.y, z) ?? box.min.x) - 0.012, box.min.y + tailLamps.y, z);
+      return g;
+    });
+    const lamps = new THREE.Mesh(mergeGeometries(lenses, false), new THREE.MeshBasicMaterial({ color: 0xff2414 }));
+    lamps.name = 'vn-tail-lamps';
+    holder.add(lamps);
+  }
   return mesh;
 }

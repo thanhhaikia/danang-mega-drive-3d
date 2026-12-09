@@ -168,13 +168,14 @@ const hud = new GpsMapAndTouchHUD({
 
 /** The one reset path, for key R and the Reset button: car back on the road, wanted level 0, dragon fire/water off, 3 s of police hold. */
 function resetPlayerCar() {
-  playerCar.respawnNearestRoad();
+  const kind = playerCar.respawnNearestRoad();
   trafficSystem.startResetGuard();
   landmarks.stopDragonShows();
-  hud.showBanner('ĐÃ ĐƯA XE TRỞ LẠI ĐƯỜNG CHÍNH', '#38bdf8');
+  hud.showBanner(kind === 'anchor' ? 'ĐÃ ĐƯA XE VỀ ĐIỂM NEO AN TOÀN' : 'ĐÃ ĐƯA XE TRỞ LẠI ĐƯỜNG GẦN NHẤT', '#38bdf8');
 }
 
 function applyRealisticAtmosphere(mode) {
+  playerCar.setHeadlights(mode !== 'day');
   hdriEnv.setAtmosphere(mode);
   postFx.setAtmosphere(mode);
   streetscape.hasHdriSky = hdriEnv.ready;
@@ -228,8 +229,9 @@ playerCar.onTougeScore = (reward, combo) => {
   audio.playStuntChime();
   hud.showBanner(`TOUGE DRIFT SƠN TRÀ x${combo}! +$${reward}`, '#c084fc');
 };
-playerCar.onWaterRescue = () => {
-  hud.showBanner('RƠI XUỐNG SÔNG HÀN / BIỂN — ĐÃ CỨU HỘ LÊN BỜ!', '#f97316');
+playerCar.findRescuePoint = (pos) => trafficSystem.nearestRescuePoint(pos);
+playerCar.onWaterRescue = (kind) => {
+  hud.showBanner(kind === 'anchor' ? 'CỨU HỘ LẦN 2 TRONG 5 GIÂY — ĐƯA XE VỀ ĐIỂM NEO AN TOÀN' : 'RƠI XUỐNG SÔNG HÀN / BIỂN — ĐÃ CỨU HỘ LÊN ĐƯỜNG GẦN NHẤT!', '#f97316');
 };
 
 window.addEventListener('resize', () => {
@@ -247,6 +249,10 @@ let elapsed = 0;
 const tmpFwd = new CANNON.Vec3();
 
 let lastStepMs = 0;
+let lastCpuMs = 0;
+// Fixed physics timestep 1/60 s; at most 2 substeps per slice and 8 slices (0.267 s) per frame
+const SIM_SLICE = 1 / 30;
+const MAX_FRAME_CATCHUP = 8 * SIM_SLICE;
 let lastHudState = null;
 
 /** One game tick without rendering: input, AI, physics. */
@@ -413,16 +419,21 @@ function prewarmPolice() {
 
 function renderFrame(now) {
   if (!policeWarm) prewarmPolice();
-  // The simulation step is clamped; the QA overlay reports the real frame time
+  const cpuStart = performance.now();
   const frameDt = Math.max(0.001, (now - lastTime) / 1000);
-  const rawDt = Math.min(0.05, frameDt);
   lastTime = now;
   qa.frameStart();
-  simulate(rawDt, hud.getInput());
+  // Game time follows the clock down to 4 FPS: a slow frame is caught up in slices of at most
+  // 1/30 s (two fixed 1/60 s physics substeps each) instead of being cut to 50 ms.
+  const rawDt = Math.min(MAX_FRAME_CATCHUP, frameDt);
+  const input = hud.getInput();
+  let slices = 0;
+  for (let left = rawDt; left > 1e-4; left -= SIM_SLICE, slices++) simulate(Math.min(left, SIM_SLICE), input);
   playerCar.updateCamera(camera, rawDt);
   hud.update(rawDt, lastHudState);
-  qa.update(frameDt, lastStepMs);
+  qa.update(frameDt, lastStepMs, slices * 2, lastCpuMs);
   postFx.render(rawDt);
+  lastCpuMs = performance.now() - cpuStart;
 }
 
 hud.showBanner('ĐƯỜNG PHỐ 3D THỰC TẾ: NHẤN V CHỌN Ô TÔ / XE MÁY (SH, LEAD, VESPA, VINFAST) • NHẤN M ĐẾN QL1A NÚI THÀNH', '#facc15');
