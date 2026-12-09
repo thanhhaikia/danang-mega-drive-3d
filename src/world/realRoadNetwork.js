@@ -152,12 +152,12 @@ export class RealRoadNetwork {
   }
 
   /** The other road whose carriageway covers (x, z), if any. */
-  roadAt(x, z, self = null, margin = 0, minRank = 0) {
+  roadAt(x, z, self = null, margin = 0, minRank = 0, skipLinks = false) {
     const cell = this._cell(x, z);
     if (!cell) return null;
     for (const s of cell) {
       const r = s.road;
-      if (r === self || r.rank < minRank) continue;
+      if (r === self || r.rank < minRank || (skipLinks && r.isLink)) continue;
       const px = x - s.ax;
       const pz = z - s.az;
       const t = px * s.dx + pz * s.dz;

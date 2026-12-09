@@ -1279,6 +1279,10 @@ export class VietnamStreetscape {
       const mx = (z.x0 + z.x1) / 2;
       const mz = (z.z0 + z.z1) / 2;
       if (this.signalFor(mx, mz, z.tx, z.tz, 0) === null) continue;
+      // Both kerb ends must be off every through carriageway, or walkers would wait in a crossing
+      // street's lane. Slip roads are not checked: at the big junctions they hug every corner.
+      const net = this.map.roadNetwork;
+      if (net.roadAt(z.x0, z.z0, null, 0, 0, true) || net.roadAt(z.x1, z.z1, null, 0, 0, true)) continue;
       this.pedPaths.push({ ...z, laneHalf: 0.6, zebra: true });
     }
   }
