@@ -1,3 +1,4 @@
+import { inRestStop } from './parkingLots.js';
 import * as THREE from 'three';
 import { RealStreetFurniture } from './realStreetFurniture.js';
 import { getPbrMaps, applyWorldSpaceUv } from '../render/realism.js';
@@ -456,9 +457,7 @@ export class VietnamStreetscape {
       { x: -335, z: -1202, yaw: 0.13, phase: 6 },
       // Mỹ Khê Beach Junction (Võ Văn Kiệt – Võ Nguyên Giáp)
       { x: 1852, z: -105, yaw: 0, phase: 18 },
-      // QL1A Núi Thành Junction (near Nhà nghỉ Thanh Thảo!)
-      { x: -1222, z: 1865.2, yaw: Math.PI, phase: 4 },
-      { x: -1222, z: 1834.8, yaw: 0, phase: 4 },
+      // None on QL1A: open country road, traffic keeps moving
     ];
 
     const galvSteelMat = new THREE.MeshStandardMaterial({
@@ -612,7 +611,7 @@ export class VietnamStreetscape {
 
     const treeCoords = [];
     for (let x = -1500; x <= -280; x += 34) {
-      treeCoords.push([x, 1830.5, 1.12], [x + 15, 1869.5, 1.04]);
+      for (const t of [[x, 1830.5, 1.12], [x + 15, 1869.5, 1.04]]) if (!inRestStop(t[0], t[1])) treeCoords.push(t);
     }
 
     // Lightweight fallback trees (hidden automatically the instant real 3D /models/banyan_tree.glb loads!)
@@ -727,34 +726,13 @@ export class VietnamStreetscape {
     }
 
     // Concrete Utility Poles + Overhead Electric Wires + QCVN 41 Vietnamese Road Signs
-    const warnMat = new THREE.MeshBasicMaterial({
-      map: createVietnamRoadSignTexture('warning'),
-      transparent: true,
-      side: THREE.DoubleSide,
-    });
-    const speed60Mat = new THREE.MeshBasicMaterial({
-      map: createVietnamRoadSignTexture('speed', '60'),
-      transparent: true,
-      side: THREE.DoubleSide,
-    });
-    const speed50Mat = new THREE.MeshBasicMaterial({
-      map: createVietnamRoadSignTexture('speed', '50'),
-      transparent: true,
-      side: THREE.DoubleSide,
-    });
-    const noParkMat = new THREE.MeshBasicMaterial({
-      map: createVietnamRoadSignTexture('no_parking'),
-      transparent: true,
-      side: THREE.DoubleSide,
-    });
-    const signMats = [warnMat, speed60Mat, noParkMat, speed50Mat];
-
+    // Traffic signs along QL1A come from the road network (SignField): face, grey back and post
     for (const [xStart, xEnd, zLine] of [
       [-1480, -300, 1866.5],
     ]) {
       let prevTop = null;
-      let idx = 0;
       for (let px = xStart; px <= xEnd; px += 52) {
+        if (inRestStop(px, zLine)) continue;
         const pole = new THREE.Mesh(new THREE.BoxGeometry(0.24, 8.2, 0.24), utilPoleMat);
         pole.position.set(px, 4.1, zLine);
         const crossArm = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 1.8), utilPoleMat);
@@ -771,15 +749,6 @@ export class VietnamStreetscape {
         }
         prevTop = currTop;
 
-        if (idx % 2 === 0) {
-          const post = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.048, 2.5, 6), utilPoleMat);
-          post.position.set(px + 3.5, 1.25, zLine - 1.6);
-          const board = new THREE.Mesh(new THREE.PlaneGeometry(0.96, 0.96), signMats[(idx >> 1) % signMats.length]);
-          board.position.set(px + 3.5, 2.42, zLine - 1.6);
-          board.rotation.y = -Math.PI / 2;
-          this.group.add(post, board);
-        }
-        idx++;
       }
     }
   }
@@ -959,8 +928,10 @@ export class VietnamStreetscape {
     const stripeMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
     const pedSignMat = new THREE.MeshBasicMaterial({
       map: createVietnamRoadSignTexture('ped_cross'),
-      side: THREE.DoubleSide,
     });
+    // A sign is a 3 cm plate: printed face, bare grey metal behind and on the edges
+    const signBackMat = new THREE.MeshStandardMaterial({ color: 0x8f969c, roughness: 0.6, metalness: 0.3 });
+    const pedSignMats = [signBackMat, signBackMat, signBackMat, signBackMat, pedSignMat, signBackMat];
 
     const dirBoards = [
       {
@@ -1029,7 +1000,6 @@ export class VietnamStreetscape {
       { x: 454, z: -20, widthZ: 24, yaw: 0 },
       { x: -338, z: -1190, widthZ: 20, yaw: 0.12 },
       { x: 1856, z: -92, widthZ: 22, yaw: 0 },
-      { x: -1224, z: 1850, widthZ: 24, yaw: 0 },
     ];
 
     for (const cw of crosswalks) {
@@ -1055,9 +1025,9 @@ export class VietnamStreetscape {
       for (const side of [-1, 1]) {
         const post = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 2.4, 6), steelMat);
         post.position.set(-2.2 * side, 1.2, side * (cw.widthZ * 0.5 + 1.4));
-        const sign = new THREE.Mesh(new THREE.PlaneGeometry(0.78, 0.78), pedSignMat);
+        const sign = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.78, 0.03), pedSignMats);
         sign.position.set(-2.2 * side, 2.25, side * (cw.widthZ * 0.5 + 1.4));
-        sign.rotation.y = Math.PI / 2;
+        sign.rotation.y = (-side * Math.PI) / 2; // read by the traffic driving up on this side
         cwg.add(post, sign);
       }
       this.group.add(cwg);

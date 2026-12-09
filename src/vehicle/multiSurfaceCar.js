@@ -649,6 +649,12 @@ export class MultiSurfaceCar {
     }
   }
 
+  /** What the speedometer shows: ground speed right now, 1 unit = 1 m. */
+  get groundSpeedKmh() {
+    const v = this.chassisBody.velocity;
+    return Math.hypot(v.x, v.z) * 3.6;
+  }
+
   update(dt, elapsed, input, surfaceType, isSongHanOpen, isDeoLe) {
     this.gameTime = elapsed;
     const pos = this.chassisBody.position;

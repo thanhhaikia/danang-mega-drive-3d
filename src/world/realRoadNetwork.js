@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { getPbrMaps, applyWorldSpaceUv } from '../render/realism.js';
 
+import { planParkingLots, inLaybyGap } from './parkingLots.js';
 const SIGN_KINDS = {
   1: ['speed40', 'warnPed', 'noPark', 'warnCross'],
   2: ['speed50', 'noPark', 'warnPed', 'noStop', 'warnCross', 'pedCross'],
@@ -70,7 +71,7 @@ class Buf {
  * zebra crossings and stop lines. Also returns where street trees, lamps and pedestrians belong.
  */
 export class RealRoadNetwork {
-  constructor(map, rawRoads) {
+  constructor(map, rawRoads, buildings = [], spawns = []) {
     this.map = map;
     this.roads = [];
     this.grid = new Map();
@@ -88,6 +89,7 @@ export class RealRoadNetwork {
     this._detectDualCarriageways();
     for (const road of this.roads) this._buildStations(road);
     for (const road of this.roads) this._emitRoad(road);
+    this.parkingLots = planParkingLots(this, buildings, spawns);
     this._buildMeshes();
   }
 
@@ -356,6 +358,10 @@ export class RealRoadNetwork {
     }
   }
 
+  sidewalkWidth(road) {
+    return SIDEWALK_W[road.rank];
+  }
+
   _disc(x, y, z, r) {
     const buf = this._buf('road', x, z);
     const N = 12;
@@ -553,6 +559,12 @@ export class RealRoadNetwork {
   _emitShoulder(road, side) {
     const { halfW, y, st } = road;
     const keep = this._clearPieces(road, side * (halfW + 1.2), 0.3);
+    // No shoulder or guardrail across the mouth of a rest stop
+    for (let k = 0; k < keep.length; k++) {
+      const mx = (st[k].x + st[k + 1].x) / 2 + st[k].nx * side * (halfW + 1.2);
+      const mz = (st[k].z + st[k + 1].z) / 2 + st[k].nz * side * (halfW + 1.2);
+      if (inLaybyGap(mx, mz)) keep[k] = false;
+    }
     this._strip(road, 'grass', side * halfW, y - 0.02, side * (halfW + 2.6), 0.02, 'up', keep);
     const o = side * (halfW + 0.75);
     this._strip(road, 'rail', o, 0.78, side * (halfW + 0.68), 0.63, -side, keep);
@@ -572,7 +584,7 @@ export class RealRoadNetwork {
           z: b.z + b.nz * so,
           fx: -b.nz / l,
           fz: b.nx / l,
-          kind: ['speed60', 'noStop', 'warnCross'][(signSlot + (side > 0 ? 0 : 1)) % 3],
+          kind: ['speed90', 'noStop', 'warnCross'][(signSlot + (side > 0 ? 0 : 1)) % 3],
         });
       }
       for (let s = Math.ceil(a.s / 4) * 4; s < b.s; s += 4) {

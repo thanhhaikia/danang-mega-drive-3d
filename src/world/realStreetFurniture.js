@@ -199,6 +199,8 @@ const SIGN_TILES = {
   warnCross: { front: 5, back: 9 },
   warnPed: { front: 6, back: 9 },
   pedCross: { front: 7, back: 10 },
+  speed90: { front: 12, back: 8 },
+  parking: { front: 13, back: 10 },
 };
 
 function buildSignAtlas() {
@@ -304,6 +306,16 @@ function buildSignAtlas() {
     ctx.fillStyle = '#ffffff';
     ctx.fill();
     walker(66, 50, 0.95);
+  });
+  tile(12, speed('90'));
+  tile(13, () => {
+    ctx.fillStyle = '#1d4ed8'; // I.408 nơi đỗ xe
+    ctx.fillRect(6, 6, 116, 116);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 96px Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('P', 64, 70);
   });
   tile(8, () => disc('#8f969c'));
   tile(9, () => triangle('#8f969c'));

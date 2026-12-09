@@ -1,5 +1,6 @@
 import { mergeStaticMeshes } from '../render/staticMerge.js';
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import * as CANNON from 'cannon-es';
 import {
   addSmoothRampBox,
@@ -364,38 +365,36 @@ export class LandmarksAndDams {
     addSmoothRampBox(this.world, g, this.groundMat, this.map.roadMat, -92, yDeck, 1244, 595, yDeck, 1147, halfW, railMat);
     addSmoothRampBox(this.world, g, this.groundMat, this.map.roadMat, 595, yDeck, 1147, 665, 0, 1137, halfW, railMat);
 
-    // Iconic 145m Tilted Sail Pylon at center (245, 0, 1196) leaning 12° West!
+    // Single 118 m pylon on the median, leaning 12° west (away from the main span), held by 12 stay
+    // cables in the centre plane: 9 fanning over the main span, 3 back stays
     const sailGroup = new THREE.Group();
     sailGroup.position.set(245, yDeck, 1196);
     sailGroup.rotation.y = Math.atan2(97, 687);
 
-    const pylonMat = new THREE.MeshStandardMaterial({
-      color: 0xf8fafc,
-      emissive: 0xf43f5e,
-      emissiveIntensity: 0.35,
-      roughness: 0.3,
-    });
-    const pylon = new THREE.Mesh(new THREE.CylinderGeometry(2.2, 4.4, 118, 10), pylonMat);
-    pylon.position.set(-12, 56, 0);
-    pylon.rotation.z = 0.21; // 12-degree tilt!
+    const TILT = 0.21;
+    const PYLON_H = 118;
+    const pylonMat = new THREE.MeshStandardMaterial({ color: 0xd9dee6, roughness: 0.45 });
+    const pylonGeo = new THREE.CylinderGeometry(0.75, 1.1, PYLON_H, 10);
+    pylonGeo.scale(2.4, 1, 1); // slender across the deck, deep along it
+    pylonGeo.translate(0, PYLON_H / 2, 0);
+    const pylon = new THREE.Mesh(pylonGeo, pylonMat);
+    pylon.rotation.z = TILT;
     sailGroup.add(pylon);
+    const plinth = new THREE.Mesh(new THREE.BoxGeometry(6, 0.9, 2), railMat);
+    plinth.position.y = 0.45;
+    sailGroup.add(plinth);
+    this.map.addStaticBox(245, yDeck + 1.5, 1196, 3, 1.5, 1, COLLISION_GROUPS.WALL, 0, sailGroup.rotation.y);
 
-    // Red/White Sail Stay Cables fanning across deck
-    const redCable = new THREE.MeshBasicMaterial({ color: 0xf43f5e });
-    for (let i = -8; i <= 10; i++) {
-      if (i === 0) continue;
-      const topH = 42 + Math.abs(i) * 6.5;
-      const topX = -Math.sin(0.21) * topH;
-      const topY = Math.cos(0.21) * topH;
-      const geo = new THREE.TubeGeometry(
-        new THREE.LineCurve3(new THREE.Vector3(topX, topY, 0), new THREE.Vector3(i * 22, 0.8, 0)),
-        4,
-        0.13,
-        4,
-        false
-      );
-      sailGroup.add(new THREE.Mesh(geo, redCable));
-    }
+    const at = (h) => new THREE.Vector3(-Math.sin(TILT) * h, Math.cos(TILT) * h, 0);
+    const stays = [];
+    const stay = (h, deckX) => {
+      const geo = new THREE.TubeGeometry(new THREE.LineCurve3(at(h), new THREE.Vector3(deckX, 0.3, 0)), 1, 0.24, 5, false);
+      stays.push(geo);
+    };
+    for (let i = 0; i < 9; i++) stay(52 + i * 7.6, 34 + i * 20);
+    for (let i = 0; i < 3; i++) stay(74 + i * 19, -(48 + i * 22));
+    this.tranThiLyStays = stays.length;
+    sailGroup.add(new THREE.Mesh(mergeGeometries(stays), new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.5 })));
     g.add(sailGroup);
 
   }

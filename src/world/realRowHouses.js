@@ -264,6 +264,14 @@ export class RealRowHouses {
         for (let z = spawn.z - 10; z <= spawn.z + 10; z += GRID) this.occupied.add(this._key(x, z));
       }
     }
+    // No house on a car park
+    for (const l of net.parkingLots ?? []) {
+      for (let t = -3; t <= l.len + 3; t += GRID * 0.5) {
+        for (let n = -1; n <= l.depth + 3; n += GRID * 0.5) {
+          this.occupied.add(this._key(l.x + l.tx * t + l.nx * n, l.z + l.tz * t + l.nz * n));
+        }
+      }
+    }
     this.lots = []; // every generated house: footprint frame, size and whether it is a shop
     const rand = rng(977);
     for (const f of net.frontages) this._buildFrontage(f, rand);

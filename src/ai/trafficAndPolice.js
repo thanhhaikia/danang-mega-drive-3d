@@ -89,6 +89,11 @@ const TRAFFIC_LOOPS = [
   ],
 ];
 
+// QL1A lanes, metres to the right of the traffic loop line of each carriageway
+const HW_LEFT_LANE = -1.0;
+const HW_RIGHT_LANE = 2.8;
+const HW_MOTO_LANE = 5.2;
+
 let sharedSedanBodyGeo = null;
 let sharedSedanCabinGeo = null;
 let sharedWheelTireGeo = null;
@@ -1243,6 +1248,86 @@ export class TrafficAndPoliceSystem {
     return moto ? Math.max(1.2, Math.min(halfW - 0.9, 5.0)) : Math.max(1.0, Math.min(halfW * 0.5, 2.6));
   }
 
+  /**
+   * QL1A open road: cruise at 70–95 km/h by vehicle class, keep right, pull out to pass slower
+   * traffic and move back over for anything faster coming up behind. Returns the speed and a
+   * steering point 28 m ahead on the chosen lane.
+   */
+  _highwayDrive(u, from, dx, dz, segLen, playerCar, dt) {
+    const pos = u.body.position;
+    const moto = u.kind === 'moto';
+    const cruise = (moto ? 70 + (u.id % 3) * 2 : u.kind === 'car' ? 78 + (u.id % 5) * 4.25 : 70 + (u.id % 3) * 4) / 3.6;
+    const along = (pos.x - from[0]) * dx + (pos.z - from[1]) * dz;
+    const lat = (pos.x - from[0]) * -dz + (pos.z - from[1]) * dx; // + is the right-hand side
+    const LANE = moto ? [HW_MOTO_LANE, HW_MOTO_LANE] : [HW_RIGHT_LANE, HW_LEFT_LANE];
+    if (u.hwLane === undefined) u.hwLane = moto || lat > (HW_RIGHT_LANE + HW_LEFT_LANE) / 2 ? 0 : 1;
+
+    // Nearest vehicle ahead/behind in each lane of this carriageway: [gap, speed]
+    const ahead = [[Infinity, 0], [Infinity, 0]];
+    const behind = [[Infinity, 0], [Infinity, 0]];
+    const see = (ox, oz, speed) => {
+      const a = (ox - pos.x) * dx + (oz - pos.z) * dz;
+      if (Math.abs(a) > 90) return;
+      const l = (ox - from[0]) * -dz + (oz - from[1]) * dx;
+      for (let k = 0; k < 2; k++) {
+        if (Math.abs(l - LANE[k]) > 1.8) continue;
+        if (a > 0 && a < ahead[k][0]) ahead[k] = [a, speed];
+        if (a <= 0 && -a < behind[k][0]) behind[k] = [-a, speed];
+      }
+    };
+    for (const pool of [this.trafficPool, this.policePool]) {
+      for (const o of pool) {
+        if (o === u || !o.active || Math.cos(o.yaw) * dx - Math.sin(o.yaw) * dz < 0.5) continue;
+        see(o.body.position.x, o.body.position.z, o.currentSpeed ?? 0);
+      }
+    }
+    const pv = playerCar.chassisBody.velocity;
+    see(playerCar.chassisBody.position.x, playerCar.chassisBody.position.z, pv.x * dx + pv.z * dz);
+
+    if (!moto) {
+      u.hwHold = Math.max(0, (u.hwHold || 0) - dt);
+      const roomIn = (k) => ahead[k][0] > 14 && behind[k][0] > 10 + Math.max(0, behind[k][1] - u.currentSpeed) * 1.5;
+      if (u.hwHold === 0) {
+        const slowAhead = ahead[0][0] < 55 && ahead[0][1] < cruise - 1.5;
+        const pressed = behind[1][0] < 35 && behind[1][1] > u.currentSpeed + 1;
+        if (u.hwLane === 0 && slowAhead && roomIn(1) && !(ahead[1][0] < 55 && ahead[1][1] < cruise - 1.5)) {
+          u.hwLane = 1;
+          u.hwHold = 2.5;
+          this.stats.hwOvertakes = (this.stats.hwOvertakes || 0) + 1;
+        } else if (u.hwLane === 1 && roomIn(0) && (pressed || !slowAhead)) {
+          u.hwLane = 0;
+          u.hwHold = 2.5;
+          if (pressed) this.stats.hwYields = (this.stats.hwYields || 0) + 1;
+        }
+      }
+    }
+    const lane = LANE[u.hwLane];
+    u.hwOffset = u.hwOffset === undefined ? lat : u.hwOffset + Math.sign(lane - u.hwOffset) * Math.min(Math.abs(lane - u.hwOffset), 1.7 * dt);
+
+    // Hold a gap of 8 m + 0.7 s behind the vehicle ahead in the lane being driven
+    let spd = cruise;
+    let leaderSpeed = null;
+    for (let k = 0; k < 2; k++) {
+      if (Math.abs(u.hwOffset - LANE[k]) > 1.6 && Math.abs(lat - LANE[k]) > 1.6) continue;
+      const [gap, speed] = ahead[k];
+      if (gap === Infinity) continue;
+      const want = Math.max(0, speed + (gap - 8 - 0.7 * u.currentSpeed) * 0.6);
+      if (want < spd) {
+        spd = want;
+        leaderSpeed = speed;
+      }
+    }
+    // Slow for the turn at the end of the carriageway
+    spd = Math.min(spd, Math.max(7, (segLen - along) * 0.4));
+    const reach = Math.min(along + 28, segLen);
+    return {
+      spd,
+      leaderSpeed,
+      tx: from[0] + dx * reach - dz * u.hwOffset,
+      tz: from[1] + dz * reach + dx * u.hwOffset,
+    };
+  }
+
   _blocked(x, z, r) {
     return Boolean(this.map.streetColliders?.wallHit(x, z, r));
   }
@@ -1430,7 +1515,9 @@ export class TrafficAndPoliceSystem {
       u.wpIdx = wpIdx;
       u.laneOffset = probe.laneOffset;
       u.yaw = Math.atan2(-segDz, segDx);
-      u.currentSpeed = u.baseSpeed * 0.85;
+      u.currentSpeed = (loopIdx === 6 ? 20 : u.baseSpeed) * 0.85;
+      u.hwLane = undefined;
+      u.hwOffset = undefined;
       u.stuckTimer = 0;
       u.reverseTimer = 0;
       u.stuckCount = 0;
@@ -1983,9 +2070,12 @@ export class TrafficAndPoliceSystem {
       }
 
       let spd = u.baseSpeed;
+      const highway = u.loopIdx === 6 && segLen > 200 ? this._highwayDrive(u, prevWp, segDx / segLen, segDz / segLen, segLen, playerCar, dt) : null;
+      if (highway) ({ spd, tx, tz } = highway);
+      else if (u.loopIdx === 6) spd = 7; // the turn between the two carriageways
       let validStop = this._bridgeHold(pos, u.yaw, isSongHanOpen);
       const dPlayer = Math.hypot(pPos.x - pos.x, pPos.z - pos.z);
-      if (dPlayer < 17) {
+      if (dPlayer < 17 && !highway) {
         const dot = ((pPos.x - pos.x) * Math.cos(u.yaw) + (pPos.z - pos.z) * -Math.sin(u.yaw)) / (dPlayer || 1);
         if (dot > 0.55) {
           spd = 0;
@@ -2010,7 +2100,8 @@ export class TrafficAndPoliceSystem {
       } else {
         const ahead = this._lookAhead(u, pPos);
         if (ahead === 'follow') {
-          spd = 0;
+          // On the highway the gap is held by speed (see _highwayDrive); this close it only eases off harder
+          spd = highway ? Math.min(spd, Math.max(0, (highway.leaderSpeed ?? 0) - 3)) : 0;
           validStop = true;
           this.stats.frontBrakes += dt;
         } else if (ahead === 'wall') {

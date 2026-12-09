@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.6.0 – PR #5 (phụ lục 5)
+
+- Tỉ lệ 1 đơn vị = 1 m: `src/world/geo.js` là phép đổi duy nhất giữa thế giới 3D và lat/lng; khung ảnh vệ tinh của bản đồ lấy từ tọa độ ô tile thay vì số ghi cứng. Console ghi bước vật lý 1/60 s và maxSubSteps khi vào game; F3 hiện lat/lng của xe.
+- Đồng hồ tốc độ hiện tốc độ mặt đất `hypot(vx, vz) × 3,6` đọc ngay sau bước vật lý (trước là tốc độ dọc thân xe).
+- Cầu Trần Thị Lý: một trụ 118 m nghiêng 12° với 12 dây văng (9 dây nhịp chính, 3 dây neo) thay cho 18 dây cũ.
+- Mỹ Khê: 170 cây dừa có tàu lá dọc Võ Nguyên Giáp, xen kẽ dải cỏ ven đường và mép cát.
+- QL1A: xe AI chạy 70–95 km/h theo loại xe, đi làn phải, vượt bằng làn trái rồi về lại, nhường làn khi xe nhanh hơn áp sát; bỏ đèn tín hiệu giữa đồng; 2 trạm dừng có bãi đỗ; biển tốc độ 90.
+- Biển báo: mặt in giờ quay về phía xe đang chạy tới (trước đó quay lưng lại), mặt sau xám đục; biển người đi bộ là tấm dày 3 cm; bỏ các biển một mặt phẳng dọc QL1A.
+- Bãi đỗ xe: 8 bãi trong phố và 2 trạm dừng QL1A, ô 2,6 × 5,4 m có vạch, biển P ở lối vào, xe đỗ là một InstancedMesh có collider.
+
 ## v0.6.0 – PR #5 (phụ lục 4)
 
 - Dịch chuyển: mọi GPS và click bản đồ đi qua `snapToNearestRoadLane`: quét 5 phố gần nhất theo bước 5 m, lấy điểm làn phải đầu tiên trống (không nước, không tường/cây trong 1,5 m, không xe AI, không trên dốc, không trên nhịp quay Cầu Sông Hàn), đầu xe theo hướng làn. Click bản đồ lớn (phím M) dịch chuyển tới POI gần điểm click hoặc tới chính điểm đó.

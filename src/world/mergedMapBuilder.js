@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { assetUrl } from '../assetBase.js';
 import { RealRoadNetwork, SYNTHETIC_ROADS } from './realRoadNetwork.js';
+import { buildParkedCars } from './parkingLots.js';
 import { RealRowHouses } from './realRowHouses.js';
 import { ProximityColliders } from './proximityColliders.js';
 import { getPbrMaps, getWaterNormalMap, applyWorldSpaceUv, applyGroundDetail } from '../render/realism.js';
@@ -14,16 +15,16 @@ export const COLLISION_GROUPS = {
   WALL: 8,
 };
 
+import { latLngToWorld, tileToLatLng } from './geo.js';
 export const WATER_LEVEL = -1.5;
 export const BRIDGE_DECK_Y = 4.4;
 
 // Exact WGS84-projected metric coordinates (Origin 0,0 = Center of Cầu Rồng: 16.06110°N, 108.22745°E)
-export const SAT_BOUNDS = {
-  minX: -2471.58,
-  minZ: -2981.13,
-  maxX: 3404.73,
-  maxZ: 2859.74,
-};
+// The aerial mosaic is the 5 x 5 block of zoom-15 map tiles x 26233-26237, y 14900-14904; its world
+// footprint comes from the same lat/lng mapping as everything else
+const SAT_NW = latLngToWorld(...Object.values(tileToLatLng(26233, 14900, 15)));
+const SAT_SE = latLngToWorld(...Object.values(tileToLatLng(26238, 14905, 15)));
+export const SAT_BOUNDS = { minX: SAT_NW.x, minZ: SAT_NW.z, maxX: SAT_SE.x, maxZ: SAT_SE.z };
 
 // Mỹ Khê GPS point: the one definition read by the region list (teleport, beacon, arrival check,
 // minimap marker) and by the GPS road graph
@@ -511,6 +512,7 @@ export class MergedMapBuilder {
     for (const run of net.poleRuns) {
       for (const [x, z] of run) col.add(x, z, 0, 0.16, 4, 0.16, COLLISION_GROUPS.WALL);
     }
+    for (const c of this.parkedCars.cars) col.add(c.x, c.z, c.yaw, 2.15, 0.7, 0.88, COLLISION_GROUPS.WALL);
     // Sign posts are not rigid bodies: SignField knocks them over when the player drives into one
     for (const sg of net.signSpots) col.addFootprint(sg.x, sg.z, 0.08);
     this.streetColliders = col;
@@ -694,25 +696,58 @@ export class MergedMapBuilder {
     }
 
     // Coconut Palms along real Võ Nguyên Giáp / Mỹ Khê Beach
-    const palmCount = 85;
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6b4c3a, roughness: 0.9 });
-    const leafMat = new THREE.MeshStandardMaterial({ color: 0x16a34a, roughness: 0.72 });
-    const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.28, 0.44, 7.5, 6), trunkMat, palmCount);
-    const crowns = new THREE.InstancedMesh(new THREE.ConeGeometry(2.7, 2.9, 6), leafMat, palmCount);
+    // One every 19 m; position, lean and turn come from the index, so they are the same on every load
+    const palmCount = 170;
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x7a644e, roughness: 0.95 });
+    const leafMat = new THREE.MeshStandardMaterial({ color: 0x3f7d3a, roughness: 0.8, side: THREE.DoubleSide });
+    const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.16, 0.3, 7.5, 6), trunkMat, palmCount);
+    // Crown: 9 arching fronds, each a tapering strip folded along its midrib
+    const fronds = [];
+    for (let f = 0; f < 9; f++) {
+      const len = 3.4 + (f % 3) * 0.35;
+      const pos = [];
+      const idx = [];
+      const SEG = 5;
+      for (let k = 0; k <= SEG; k++) {
+        const t = k / SEG;
+        const r = len * t;
+        const y = 0.9 * Math.sin(t * 2.2) - 1.5 * t * t + (f % 2) * 0.25;
+        const half = 0.5 * Math.sin(Math.PI * Math.min(1, t * 0.9 + 0.1));
+        pos.push(r, y - 0.18, -half, r, y, 0, r, y - 0.18, half);
+        if (k < SEG) {
+          const o = k * 3;
+          idx.push(o, o + 3, o + 1, o + 1, o + 3, o + 4, o + 1, o + 4, o + 2, o + 2, o + 4, o + 5);
+        }
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      g.setIndex(idx);
+      g.rotateY((f / 9) * Math.PI * 2 + (f % 2) * 0.2);
+      g.computeVertexNormals();
+      fronds.push(g);
+    }
+    const crowns = new THREE.InstancedMesh(mergeGeometries(fronds), leafMat, palmCount);
     const dummy = new THREE.Object3D();
     for (let i = 0; i < palmCount; i++) {
-      const pz = -1750 + i * 38;
-      const px = getMyKheSandStartX(pz) - 8;
-      dummy.position.set(px, 3.75, pz);
+      const pz = -1750 + i * 19;
+      // Alternately on the green strip beside the road and on the edge of the sand
+      const px = getMyKheSandStartX(pz) + (i % 2 ? 6 : -8) + ((i * 7) % 5) * 0.5;
+      const ground = this.getElevationAt(px, pz);
+      dummy.scale.setScalar(1);
+      dummy.position.set(px, ground + 3.75, pz);
       dummy.rotation.set(0, i * 0.7, -0.06);
       dummy.updateMatrix();
       trunks.setMatrixAt(i, dummy.matrix);
 
-      dummy.position.set(px + 0.25, 7.8, pz);
+      dummy.position.set(px + 0.22, ground + 7.4, pz);
       dummy.rotation.set(0, i * 0.9, 0);
+      dummy.scale.setScalar(0.9 + ((i * 3) % 4) * 0.07);
       dummy.updateMatrix();
       crowns.setMatrixAt(i, dummy.matrix);
     }
+    dummy.scale.setScalar(1);
+    trunks.computeBoundingSphere();
+    crowns.computeBoundingSphere();
     this.horizonGroup.add(trunks, crowns);
 
     // Beach umbrellas planted in the sand between the promenade and the waterline
@@ -787,7 +822,10 @@ export class MergedMapBuilder {
       const res = await fetch(assetUrl('/gis/danang_real_gis.json'));
       const gis = await res.json();
       this.gisData = gis;
-      this.roadNetwork = new RealRoadNetwork(this, gis.roads.concat(SYNTHETIC_ROADS));
+      this.roadNetwork = new RealRoadNetwork(this, gis.roads.concat(SYNTHETIC_ROADS), gis.buildings, REGIONS.map((r) => r.spawn));
+      this.parkedCars = buildParkedCars(this.roadNetwork.parkingLots, (x, z) => this.getElevationAt(x, z));
+      this.parkedCars.mesh.frustumCulled = false;
+      this.horizonGroup.add(this.parkedCars.mesh);
       for (const cb of this._roadNetworkListeners) cb(this.roadNetwork);
       this._buildMergedRealBuildings(gis.buildings);
       this.rowHouses = new RealRowHouses(

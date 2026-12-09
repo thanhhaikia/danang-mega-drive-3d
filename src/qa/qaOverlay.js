@@ -1,4 +1,5 @@
 /* global __APP_VERSION__, __APP_SHA__ */
+import { worldToLatLng } from '../world/geo.js';
 
 // Fixed test locations for keys 1-5 while the overlay is open: [x, z, yaw in degrees]
 export const QA_SPOTS = [
@@ -88,7 +89,7 @@ export class QaOverlay {
     const yaw = this.headingDeg();
     return (
       `v${APP_VERSION}+${APP_SHA} x=${p.x.toFixed(2)} y=${p.y.toFixed(2)} z=${p.z.toFixed(2)} ` +
-      `yaw=${yaw.toFixed(1)} speed=${this.playerCar.speedKmh.toFixed(1)}km/h ` +
+      `yaw=${yaw.toFixed(1)} speed=${this.playerCar.groundSpeedKmh.toFixed(1)}km/h ` +
       `?spawn=${p.x.toFixed(1)},${p.z.toFixed(1)},${yaw.toFixed(0)}`
     );
   }
@@ -132,11 +133,12 @@ export class QaOverlay {
       signsNear: this.streetscape.signField?.nearCount ?? 0,
       signsDown: this.streetscape.signField?.downCount ?? 0,
       traffic: this.trafficSystem.trafficPool.filter((u) => u.active).length,
-      speedKmh: this.playerCar.speedKmh,
+      speedKmh: this.playerCar.groundSpeedKmh,
       x: p.x,
       y: p.y,
       z: p.z,
       yawDeg: this.headingDeg(),
+      ...worldToLatLng(p.x, p.z),
       car: this.playerCar.currentBrand?.id,
       carModelReady: !!this.playerCar.modelReady,
       teleports: QA_SPOTS.map((q, i) => ({ ...q, key: i + 1 })),
@@ -162,7 +164,8 @@ export class QaOverlay {
       `collider gần xe ${s.activeColliders} (${s.activeShapes} khối)   tổng body ${s.worldBodies}`,
       `biển báo ≤45 m ${s.signsNear}   đã đổ ${s.signsDown}   xe AI ${s.traffic}`,
       `tốc độ ${s.speedKmh.toFixed(1)} km/h   hướng ${s.yawDeg.toFixed(1)}°`,
-      `x ${s.x.toFixed(2)}   y ${s.y.toFixed(2)}   z ${s.z.toFixed(2)}`,
+      `x ${s.x.toFixed(2)}   y ${s.y.toFixed(2)}   z ${s.z.toFixed(2)}   (1 đơn vị = 1 m)`,
+      `${s.lat.toFixed(5)}°N  ${s.lng.toFixed(5)}°E`,
       `[1-5] dịch chuyển  [L] chép tọa độ  [F3] tắt`,
     ].join('\n');
   }

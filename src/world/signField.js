@@ -11,7 +11,7 @@ const FALL_ANGLE = 1.42;
 
 const tileOffset = (tile) => [(tile % 4) / 4, -Math.floor(tile / 4) / 4];
 
-/** Sign face (front + grey back) on a galvanised post, built around the origin; the face is read from -Z. */
+/** Sign face (front + grey back) on a galvanised post, built around the origin; the printed face looks along -Z. */
 function signGeometry() {
   const pos = [];
   const nor = [];
@@ -84,7 +84,7 @@ export class SignField {
       list.forEach((s, i) => {
         cx += s.x / list.length;
         cz += s.z / list.length;
-        const sign = { x: s.x, z: s.z, yaw: Math.atan2(s.fx, s.fz), mesh, index: i, down: false, angle: 0, fallX: 0, fallZ: 0 };
+        const sign = { x: s.x, z: s.z, yaw: Math.atan2(-s.fx, -s.fz), mesh, index: i, down: false, angle: 0, fallX: 0, fallZ: 0 };
         this.signs.push(sign);
         const key = `${Math.floor(s.x / GRID)},${Math.floor(s.z / GRID)}`;
         const bucket = this.grid.get(key);

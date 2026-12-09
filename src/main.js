@@ -1,3 +1,4 @@
+import * as geo from './world/geo.js';
 import './assetBase.js';
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
@@ -259,6 +260,9 @@ let lastCpuMs = 0;
 // Fixed physics timestep 1/60 s; at most 2 substeps per slice and 8 slices (0.267 s) per frame
 const SIM_SLICE = 1 / 30;
 const MAX_FRAME_CATCHUP = 8 * SIM_SLICE;
+console.info(
+  `[sim] 1 unit = 1 m | physics dt = 1/60 s | maxSubSteps = 2 per ${(SIM_SLICE * 1000).toFixed(1)} ms slice | catch-up <= ${MAX_FRAME_CATCHUP.toFixed(3)} s per frame`
+);
 let lastHudState = null;
 
 /** One game tick without rendering: input, AI, physics. */
@@ -345,7 +349,7 @@ function simulate(rawDt, input) {
   const reverse = tmpFwd.dot(playerCar.chassisBody.velocity) < -1.5;
 
   lastHudState = {
-    speedKmh: playerCar.speedKmh,
+    speedKmh: playerCar.groundSpeedKmh,
     reverse,
     nitro: playerCar.nitro,
     health: playerCar.health,
@@ -459,6 +463,9 @@ window.__game = {
   /** Runs one full frame (simulation + render) `dt` seconds after the previous one; for headless profiling. */
   resetPlayerCar,
   teleportPlayer,
+  geo,
+  /** Fixed physics timing, for the scale log. */
+  timing: { physicsDt: 1 / 60, maxSubSteps: 2, simSlice: SIM_SLICE, maxFrameCatchup: MAX_FRAME_CATCHUP },
   get policeWarm() {
     return policeWarm;
   },
