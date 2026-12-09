@@ -53,8 +53,8 @@ export const CAR_BRANDS = [
   {
     id: 'mazda',
     brand: 'Mazda',
-    name: 'Mazda 6 Signature Sport',
-    badge: 'NHẬT BẢN • SOUL RED SEDAN',
+    name: 'Mazda 6 Signature (dáng Xiaomi SU7)',
+    badge: 'NHẬT BẢN • SEDAN HẠNG D • THÂN XE TẠM',
     url: '/models/mazda_sport.glb',
     lengthMeters: 4.86,
     refSpan: 2.88,
@@ -69,7 +69,7 @@ export const CAR_BRANDS = [
     frontHint: '3DWheel Front L',
     rearHint: '3DWheel Rear L',
     paintMatchers: ['carpaint_su7_base', 'mat_carpaint_su7_base'],
-    desc: 'Sedan thể thao KODO thanh lịch màu Đỏ Pha Lê, vào cua mượt và cân bằng hoàn hảo.',
+    desc: 'Sedan hạng D của Mazda. Thân xe tạm: model 3D là Xiaomi SU7, chưa có model Mazda 6.',
   },
   {
     id: 'kia',

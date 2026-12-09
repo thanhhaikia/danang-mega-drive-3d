@@ -601,6 +601,39 @@ export class RealRoadNetwork {
   }
 
   /**
+   * Right-hand lane spots on the streets nearest (x, z), nearest street first. Each street is
+   * walked outwards from its closest point in `step` m steps, so the caller can take the first free spot.
+   */
+  laneSpotsNear(x, z, { reach = Infinity, step = 5, span = 80, minRank = 2, streets = 5 } = {}) {
+    const near = [];
+    for (const road of this.roads) {
+      if (road.rank < minRank || road.isLink || road.halfW < 2.6 || road.length < 14) continue;
+      let best = null;
+      for (const g of road.segs) {
+        const t = Math.max(0, Math.min(g.len, (x - g.ax) * g.dx + (z - g.az) * g.dz));
+        const d = Math.hypot(g.ax + g.dx * t - x, g.az + g.dz * t - z);
+        if (!best || d < best.d) best = { d, s: g.s0 + t };
+      }
+      if (best && best.d < reach) near.push({ road, ...best });
+    }
+    near.sort((a, b) => a.d - b.d);
+    const out = [];
+    for (const { road, s } of near.slice(0, streets)) {
+      // A one-way carriageway is driven down its middle, a two-way street right of its centre line
+      const off = road.paired ? 0 : Math.max(1.0, Math.min(road.halfW * 0.5, 2.6));
+      for (let k = 0; k * step <= span; k++) {
+        for (const sign of k ? [1, -1] : [1]) {
+          const at = s + sign * k * step;
+          if (at < 6 || at > road.length - 6) continue;
+          const p = this._pointAt(road, at);
+          out.push({ x: p.x - p.tz * off, z: p.z + p.tx * off, tx: p.tx, tz: p.tz, road, off });
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
    * Where traffic entering each junction has to wait: `STOP_LINE_GAP` before the zebra, facing
    * (dx, dz). `box` is the distance from the stop line to the far side of the junction.
    */

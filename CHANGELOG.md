@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.6.0 – PR #5 (phụ lục 4)
+
+- Dịch chuyển: mọi GPS và click bản đồ đi qua `snapToNearestRoadLane`: quét 5 phố gần nhất theo bước 5 m, lấy điểm làn phải đầu tiên trống (không nước, không tường/cây trong 1,5 m, không xe AI, không trên dốc, không trên nhịp quay Cầu Sông Hàn), đầu xe theo hướng làn. Click bản đồ lớn (phím M) dịch chuyển tới POI gần điểm click hoặc tới chính điểm đó.
+- Độ bền về 100 khi đổi xe, GPS, click bản đồ, reset và tải lại trang.
+- Tên xe: "Mazda 6 Signature (dáng Xiaomi SU7)"; thêm Mercedes-Benz GLC 300 (thân tạm BMW X5).
+- VF 5–VF 9: biển số sau to hơn và che biển gốc của model.
+- Piaggio Liberty, Piaggio Medley, Honda Vision: tỉ lệ thân và vị trí hông/tay/chân người lái riêng, biển 43-K1.
+- Sửa theo review: cứu hộ không đặt xe lên nhịp quay Cầu Sông Hàn; bỏ vạch sang đường có đầu nằm trong lòng phố khác; xe máy xếp hàng sau ô tô ở phố có dải phân cách; quệt được tính theo tốc độ toàn phần.
+
 ## v0.6.0 – PR #5 (phụ lục 3)
 
 - Cứu hộ: xe rơi nước/kẹt được đưa về waypoint giao thông gần nhất cao hơn mặt nước 0,5 m, cách tường/cây 1,5 m và không có xe AI; cứu hộ lần 2 trong 5 giây đưa về điểm neo vùng gần nhất. Mỗi lần đều có banner.

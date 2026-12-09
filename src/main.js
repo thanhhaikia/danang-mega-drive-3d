@@ -151,13 +151,15 @@ const hud = new GpsMapAndTouchHUD({
   onFastTravelRegion: (regionId) => {
     const region = REGIONS.find((r) => r.id === regionId);
     if (!region) return;
-    playerCar.teleportTo(region.spawn.x, region.spawn.y + 0.4, region.spawn.z, region.spawn.yaw);
-    trafficSystem.resetPursuit();
+    teleportPlayer(region.spawn.x, region.spawn.z);
     activeGpsRegion = null;
     activeGpsPath = [];
     gpsBeacon.visible = false;
-    mapBuilder.updateChunks(playerCar.chassisBody.position);
     hud.showBanner(`ĐÃ DỊCH CHUYỂN TỚI: ${region.name}`, '#34d399');
+  },
+  onMapTeleport: (x, z, name) => {
+    const spot = teleportPlayer(x, z);
+    hud.showBanner(`ĐÃ DỊCH CHUYỂN TỚI: ${name ?? spot.road ?? 'làn đường gần nhất'}`, '#34d399');
   },
   onClearGps: () => {
     activeGpsRegion = null;
@@ -361,11 +363,17 @@ function simulate(rawDt, input) {
   };
 }
 
-function teleportPlayer(x, z, yaw = 0) {
-  playerCar.teleportTo(x, mapBuilder.getElevationAt(x, z) + 0.9, z, yaw);
+/**
+ * Every teleport lands here. GPS and map clicks give no heading and are snapped onto the nearest
+ * free right-hand lane, facing along it; QA spots give their own heading and are used as measured.
+ */
+function teleportPlayer(x, z, yaw = null) {
+  const spot = yaw === null ? trafficSystem.snapToNearestRoadLane(x, z) : { x, y: mapBuilder.getElevationAt(x, z), z, yaw, source: 'qa' };
+  playerCar.teleportTo(spot.x, spot.y + 0.9, spot.z, spot.yaw);
   trafficSystem.resetPursuit();
   mapBuilder.updateChunks(playerCar.chassisBody.position);
   mapBuilder.update(0, elapsed, playerCar.chassisBody.position);
+  return spot;
 }
 
 playerCar.cameraBlocked = (x, z) => Boolean(mapBuilder.streetColliders?.wallHit(x, z, 0.3));
@@ -444,9 +452,9 @@ requestAnimationFrame(animate);
 window.__game = {
   THREE, renderer, scene, camera, world, playerCar, trafficSystem, mapBuilder, streetscape, landmarks, hud, hdriEnv, postFx, qa,
   simulate,
-  teleportPlayer,
   /** Runs one full frame (simulation + render) `dt` seconds after the previous one; for headless profiling. */
   resetPlayerCar,
+  teleportPlayer,
   get policeWarm() {
     return policeWarm;
   },

@@ -126,7 +126,14 @@ const SCOOTER_SHAPES = {
   honda_lead: { sx: 1.12, sy: 0.92, sz: 1.16, hip: [-0.2, 0.8, 0], hands: [0.38, 0.95, 0.27], feet: [0.2, 0.4, 0.115] },
   vespa: { sx: 0.95, sy: 1.0, sz: 1.12, hip: [-0.12, 0.86, 0], hands: [0.34, 1.02, 0.265], feet: [0.19, 0.43, 0.11] },
   vinfast: { sx: 1.0, sy: 1.05, sz: 0.9, hip: [-0.13, 0.9, 0], hands: [0.36, 1.06, 0.235], feet: [0.2, 0.445, 0.09] },
+  // Liberty: tall and narrow; Medley: the longest and widest; Vision: the smallest
+  piaggio_liberty: { sx: 1.02, sy: 1.1, sz: 0.92, hip: [-0.13, 0.93, 0], hands: [0.36, 1.1, 0.23], feet: [0.2, 0.465, 0.09] },
+  piaggio_medley: { sx: 1.13, sy: 1.04, sz: 1.12, hip: [-0.16, 0.89, 0], hands: [0.4, 1.05, 0.27], feet: [0.21, 0.44, 0.11] },
+  honda_vision: { sx: 0.97, sy: 0.94, sz: 0.98, hip: [-0.15, 0.81, 0], hands: [0.33, 0.96, 0.24], feet: [0.18, 0.405, 0.095] },
 };
+/** Detailing (lamps, trim, wheel size) a model without its own set borrows. */
+const SCOOTER_DETAIL = { piaggio_liberty: 'honda_sh', piaggio_medley: 'honda_sh', honda_vision: 'honda_lead' };
+const SCOOTER_PLATES = { piaggio_liberty: ['43-K1', '241.24'], piaggio_medley: ['43-K1', '251.25'], honda_vision: ['43-K1', '271.27'] };
 
 function createBikePlateTexture(line1 = '43-C1', line2 = '888.88', bg = '#f8fafc', fg = '#0f172a') {
   const c = document.createElement('canvas');
@@ -420,10 +427,11 @@ export function createVietnameseScooterMesh(
     emissiveIntensity: 1.8,
   });
 
-  const isSH = variant === 'honda_sh';
-  const isLead = variant === 'honda_lead';
-  const isVespa = variant === 'vespa';
-  const isVinFast = variant === 'vinfast';
+  const detail = SCOOTER_DETAIL[variant] ?? variant;
+  const isSH = detail === 'honda_sh';
+  const isLead = detail === 'honda_lead';
+  const isVespa = detail === 'vespa';
+  const isVinFast = detail === 'vinfast';
 
   // One sculpted base body, four silhouettes: SH tall with big wheels, Lead long, low and wide,
   // Vespa short and round, Evo200 slim and upright
@@ -690,7 +698,9 @@ export function createVietnameseScooterMesh(
   rearFender.position.set(-0.76, 0.47, 0);
   rearFender.rotation.z = 0.30;
 
-  const plateTex = isVinFast
+  const plateTex = SCOOTER_PLATES[variant]
+    ? createBikePlateTexture(...SCOOTER_PLATES[variant])
+    : isVinFast
     ? createBikePlateTexture('43-MĐ1', '686.86')
     : createBikePlateTexture('43-C1', isSH ? '999.99' : isVespa ? '797.97' : '568.79');
   const plate = new THREE.Mesh(

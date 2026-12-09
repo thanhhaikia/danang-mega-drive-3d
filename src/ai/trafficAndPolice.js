@@ -1278,6 +1278,31 @@ export class TrafficAndPoliceSystem {
     return null;
   }
 
+  /**
+   * Where a teleport to (x, z) really puts the car: the nearest free right-hand lane spot, facing
+   * along the lane. Falls back to a traffic waypoint, then to the asked point itself.
+   */
+  snapToNearestRoadLane(x, z) {
+    const free = (sx, sz) =>
+      this.map.getElevationAt(sx, sz) > WATER_LEVEL + 0.5 &&
+      this.map.getSurfaceType(sx, sz) !== 'Water' &&
+      Math.hypot(sx - SONG_HAN_PIVOT.x, sz - SONG_HAN_PIVOT.z) > SWING_HALF_SPAN + 6 &&
+      !this._blocked(sx, sz, 1.5) &&
+      ![...this.trafficPool, ...this.policePool].some(
+        (u) => u.active && Math.hypot(u.body.position.x - sx, u.body.position.z - sz) < 4.6 + 1.5
+      );
+    for (const s of this.map.roadNetwork?.laneSpotsNear(x, z) ?? []) {
+      // The whole car footprint has to be free, not only its centre
+      if (![-2.2, 0, 2.2].every((d) => free(s.x + s.tx * d, s.z + s.tz * d))) continue;
+      // Not on a ramp: the parked car would roll away
+      if (Math.abs(this.map.getElevationAt(s.x + s.tx * 2.2, s.z + s.tz * 2.2) - this.map.getElevationAt(s.x - s.tx * 2.2, s.z - s.tz * 2.2)) > 0.08) continue;
+      return { x: s.x, y: this.map.getElevationAt(s.x, s.z), z: s.z, yaw: Math.atan2(-s.tz, s.tx), source: 'lane', road: s.road.name, lane: s };
+    }
+    const wp = this.nearestRescuePoint({ x, z }, 1500);
+    if (wp) return { ...wp, source: 'waypoint' };
+    return { x, y: this.map.getElevationAt(x, z), z, yaw: 0, source: 'raw' };
+  }
+
   /** Builds street-following routes once the road network and its colliders exist. */
   _adoptRoutes() {
     const col = this.map.streetColliders;

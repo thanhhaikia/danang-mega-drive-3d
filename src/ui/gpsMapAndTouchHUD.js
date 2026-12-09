@@ -617,6 +617,26 @@ export class GpsMapAndTouchHUD {
     this.els.btnGps.addEventListener('click', () => this.toggleGpsModal());
     this.els.minimapWrap.addEventListener('click', () => this.toggleGpsModal());
     this.els.btnCloseGps.addEventListener('click', () => this.toggleGpsModal(false));
+    // Click on the big map: teleport to that place, or to the named place within 14 px of the click
+    this.els.worldMapCanvas.addEventListener('click', (e) => {
+      if (!this.worldMapToWorld) return;
+      const c = this.els.worldMapCanvas;
+      const box = c.getBoundingClientRect();
+      // object-fit: contain letterboxes the square canvas inside its pane
+      const side = Math.min(box.width, box.height);
+      const mx = ((e.clientX - box.left - (box.width - side) / 2) / side) * c.width;
+      const mz = ((e.clientY - box.top - (box.height - side) / 2) / side) * c.height;
+      if (mx < 0 || mz < 0 || mx > c.width || mz > c.height) return;
+      const [wx, wz] = this.worldMapToWorld(mx, mz);
+      const reach = (14 / side) * c.width * (this.worldMapToWorld(1, 0)[0] - this.worldMapToWorld(0, 0)[0]);
+      let poi = null;
+      for (const p of poiData?.pois ?? []) {
+        const d = Math.hypot(p.x - wx, p.z - wz);
+        if (d < reach && (!poi || d < poi.d)) poi = { ...p, d };
+      }
+      this.cb.onMapTeleport?.(poi ? poi.x : wx, poi ? poi.z : wz, poi?.name);
+      this.toggleGpsModal(false);
+    });
     this.els.btnClearGps.addEventListener('click', () => {
       this.cb.onClearGps?.();
       this.toggleGpsModal(false);
@@ -1085,6 +1105,7 @@ export class GpsMapAndTouchHUD {
     const midX = (SAT_BOUNDS.minX + SAT_BOUNDS.maxX) * 0.5;
     const midZ = (SAT_BOUNDS.minZ + SAT_BOUNDS.maxZ) * 0.5;
     const toMap = (wx, wz) => [w * 0.5 + (wx - midX) * scale, h * 0.5 + (wz - midZ) * scale];
+    this.worldMapToWorld = (mx, mz) => [midX + (mx - w * 0.5) / scale, midZ + (mz - h * 0.5) / scale];
     this._drawMapScene(this.worldMapCtx, w, h, toMap, state, true);
   }
 }
