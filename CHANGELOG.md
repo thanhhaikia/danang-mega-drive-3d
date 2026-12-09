@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.6.0 – PR #5 (phụ lục 2)
+
+### P0
+- Kia Carnival: điểm GPS Sơn Trà dời từ mặt nước lên đường khô (đây là nơi xe "chìm"); camera nắp capo tự nâng lên trên nóc của model đã tải nên không còn nằm trong thân xe (màn hình đen/cam).
+- Biển báo: chỉ xét biển trong bán kính 12 m, so với hộp thân xe đã xoay theo hướng xe. Từ 12 km/h trở lên biển đổ; dưới ngưỡng cột chỉ nghiêng, rung rồi bật lại, xe không bị khựng.
+- Camera đuổi: 3 điểm dò (giữa, trái, phải) trên mặt bằng tường/cây; xe máy dùng khoảng dò hẹp hơn và được kéo camera lại gần hơn (1,4 m).
+
+### P1
+- Xe AI ở ngã tư: vạch dừng lùi 3,5 m trước vạch bộ hành; đèn xanh nhưng lối ra chưa trống thì chờ trước vạch, không dừng giữa ngã tư; xe chạy ngược hướng làn (tích vô hướng với hướng làn âm) bị quay đầu hoặc đặt lại.
+- Cầu Sông Hàn (phím B): quay đều 90° trong 7 giây, giữ mở cho tới khi bấm B lần nữa; xe AI dừng chờ ngoài nhịp quay khi cầu đang quay hoặc đang mở; cầu không quay khi còn xe trên nhịp.
+- Cầu Rồng: không đổi. Thân, đuôi rồng đã là `TubeGeometry` và lửa/nước F/G đã là hạt phun từ miệng rồng từ bản trước.
+
+### P2
+- Mẫu chưa có model riêng ghi rõ trong tên, ví dụ "VinFast VF 5 Plus (dáng VF 9)". BMW X5 dùng đúng model X5 (G05). Danh sách xe không có VinFast Lux.
+- Kia Sorento: biển số trước/sau trước đây nằm dưới gầm do hình thừa trong file model; nay bám đúng cản. Đèn đỏ sau xe người chơi lùi ra sau cản và dịu hơn nên không còn vệt đỏ trên cốp/logo.
+- Honda Lead, Vespa, VinFast Evo200: tỉ lệ thân khác nhau và thêm chi tiết riêng (yếm + cốp Lead, chắn bùn vòm + đuôi tròn Vespa, yên phẳng + dải LED + mô-tơ bánh sau Evo200). Chân người lái đặt lên sàn để chân bằng IK 2 khớp.
+- Test headless thêm 4 mục (biển dưới 12 km/h, Carnival, ngã tư, Cầu Sông Hàn): 31 mục.
+
 ## v0.6.0 – PR #5 (phụ lục)
 
 ### P0

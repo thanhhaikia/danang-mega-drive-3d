@@ -48,6 +48,31 @@ function createLicensePlateTexture(plateText = '43A - 886.88') {
   return tex;
 }
 
+const camRay = new THREE.Raycaster();
+
+/**
+ * Height the first-person camera needs at `eye.x` to clear the roof of a freshly loaded body
+ * (`holder` not yet moved, so its space is chassis space). Tall bodies such as the Carnival would
+ * otherwise put the camera inside the shell and show a black frame.
+ */
+function roofClearCam(holder, eye) {
+  holder.updateMatrixWorld(true);
+  const solid = [];
+  holder.traverse((o) => {
+    if (o.isMesh && o.visible && o.name !== 'vn-plate') solid.push(o);
+  });
+  let top = -Infinity;
+  for (const dx of [-0.5, 0, 0.5]) {
+    for (const z of [-0.35, 0, 0.35]) {
+      camRay.set(new THREE.Vector3(eye.x + dx, 4, z).applyMatrix4(holder.matrixWorld), new THREE.Vector3(0, -1, 0));
+      camRay.far = 6;
+      const hit = camRay.intersectObjects(solid, false)[0];
+      if (hit) top = Math.max(top, holder.worldToLocal(hit.point).y);
+    }
+  }
+  return top + 0.22 > eye.y ? { x: eye.x, y: top + 0.22 } : null;
+}
+
 export class MultiSurfaceCar {
   constructor(scene, physicsWorld, vehicleMaterial, onImpact) {
     this.scene = scene;
@@ -338,6 +363,7 @@ export class MultiSurfaceCar {
       this.activeModelHolder = null;
       this.driver = null;
     }
+    this.bonnetCam = null;
     this.paintMaterials = [];
     this.fallbackGroup.visible = false;
     this.modelReady = false;
@@ -401,6 +427,7 @@ export class MultiSurfaceCar {
           const truck = driverClassFor(spec, built.dimensions) === 'truck';
           attachVietnamPlates(this.activeModelHolder, spec.plate, {
             height: (spec.plateY ?? (spec.id === 'mercedes' ? -0.18 : -0.15)) - modelSpec.groundOffsetY,
+            groundY: modelSpec.groundOffsetY,
             frontHeight: truck ? 0.72 : (spec.plateFrontY ?? null),
             scale: spec.plateScale ?? 1,
             frontScale: spec.plateFrontScale,
@@ -414,6 +441,7 @@ export class MultiSurfaceCar {
           spec
         );
 
+        this.bonnetCam = spec.procedural || spec.isScooter ? null : roofClearCam(this.activeModelHolder, this._cockpitEye(spec));
         this.chassisGroup.add(this.activeModelHolder);
         this.fallbackGroup.visible = false;
         this.modelReady = true;
@@ -428,6 +456,18 @@ export class MultiSurfaceCar {
       });
 
     return spec;
+  }
+
+  /** First-person camera seat in chassis space (x forward, y up). */
+  _cockpitEye(brand) {
+    const isTruck = Boolean(brand.procedural);
+    const isSuv = brand.id === 'mercedes' || brand.fallbackId === 'mercedes' || isTruck;
+    const isScooter = Boolean(brand.isScooter);
+    return {
+      // Cab-over truck: the bonnet view sits on the nose, ahead of the cab, not inside the load bed
+      x: isTruck ? brand.lengthMeters * 0.5 - 0.1 : isScooter ? 0.15 : 0.3,
+      y: isTruck ? 1.45 : isSuv ? 1.35 : isScooter ? 1.02 : 0.92,
+    };
   }
 
   _buildParticlesAndSkids() {
@@ -692,7 +732,9 @@ export class MultiSurfaceCar {
     }
 
     const isBraking = input.throttle < 0 || this.drifting;
-    this.rearGlowLight.intensity = isBraking ? 5.0 : 1.2;
+    // Kept behind the bumper and dim unless braking, so it never burns a red spot onto the tailgate badge
+    this.rearGlowLight.position.x = -this.currentBrand.lengthMeters * 0.5 - 0.7;
+    this.rearGlowLight.intensity = isBraking ? 3.2 : 0.25;
 
     for (const flame of this.nitroFlames) {
       flame.visible = this.nitroActive;
@@ -827,10 +869,10 @@ export class MultiSurfaceCar {
     const targetFov = 55 + Math.min(11, (this.speedKmh / 240) * 9) + (this.nitroActive ? 5 : 0);
 
     if (this.cameraMode === 2) {
-      desiredPos = new THREE.Vector3(pos.x, pos.y, pos.z)
-        // Cab-over truck: the bonnet view sits on the nose, ahead of the cab, not inside the load bed
-        .addScaledVector(fwdV, isTruck ? brand.lengthMeters * 0.5 - 0.1 : isScooter ? 0.15 : 0.3)
-        .add(new THREE.Vector3(0, isTruck ? 1.45 : isSuv ? 1.35 : isScooter ? 1.02 : 0.92, 0));
+      const eye = this._cockpitEye(brand);
+      // Raised when the loaded body is taller than its class default
+      const seat = this.bonnetCam ?? eye;
+      desiredPos = new THREE.Vector3(pos.x, pos.y, pos.z).addScaledVector(fwdV, seat.x).add(new THREE.Vector3(0, seat.y, 0));
       desiredLook = new THREE.Vector3(pos.x, pos.y, pos.z)
         .addScaledVector(fwdV, 24)
         .add(new THREE.Vector3(0, isSuv ? 1.15 : isScooter ? 0.9 : 0.78, 0));
@@ -852,9 +894,23 @@ export class MultiSurfaceCar {
       }
       // A house, trunk or pole between car and camera: pull the camera in front of it
       if (this.cameraBlocked) {
-        for (let d = 1.8; d <= dist; d += 0.45) {
-          if (this.cameraBlocked(pos.x - followDir.x * d, pos.z - followDir.z * d)) {
-            const pulled = Math.max(1.8, d - 0.6);
+        // Three rays: the centre line plus one each side, so a corner, trunk or pole that the
+        // centre ray slips past (narrow alleys, the low scooter camera) still stops the camera
+        const side = isScooter ? 0.45 : 0.7;
+        const sx = -followDir.z * side;
+        const sz = followDir.x * side;
+        const minDist = isScooter ? 1.4 : 1.8;
+        for (let d = minDist; d <= dist; d += 0.45) {
+          const cx = pos.x - followDir.x * d;
+          const cz = pos.z - followDir.z * d;
+          // side rays fan out from the car's centre line to the full offset at the camera
+          const k = d / dist;
+          if (
+            this.cameraBlocked(cx, cz) ||
+            this.cameraBlocked(cx + sx * k, cz + sz * k) ||
+            this.cameraBlocked(cx - sx * k, cz - sz * k)
+          ) {
+            const pulled = Math.max(minDist, d - 0.6);
             height += (dist - pulled) * 0.22;
             dist = pulled;
             break;

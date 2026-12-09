@@ -23,9 +23,10 @@ function aimBone(bone, child, target) {
 
 /**
  * Seats a realistic rigged adult (Microsoft Rocketbox, MIT) on a scooter whose nose points +X.
- * `hip` is the seat point, `hands` the two grip points (z mirrored), all in the scooter's frame.
+ * `hip` is the seat point, `hands` the two grip points and `feet` the ankle points on the
+ * footboard (z mirrored), all in the scooter's frame. Without `feet` the legs keep the chair pose.
  */
-function seatRealRider(group, placeholder, seed, hip, hands, helmetColor) {
+function seatRealRider(group, placeholder, seed, hip, hands, helmetColor, feet = null) {
   const name = RIDER_MODELS[seed % RIDER_MODELS.length];
   Promise.all([loadCarGltf(`/models/people/${name}.glb`), loadCarGltf('/models/people/sit.glb')])
     .then(([person, sit]) => {
@@ -78,6 +79,31 @@ function seatRealRider(group, placeholder, seed, hip, hands, helmetColor) {
         aimBone(fore, hand, grip);
       }
 
+      // Legs: two-bone IK so each sole rests on this scooter's footboard, knees forward and up
+      if (feet) {
+        for (const [side, sign] of [['L', -1], ['R', 1]]) {
+          const thigh = bone(`Bip01_${side}_Thigh`);
+          const calf = bone(`Bip01_${side}_Calf`);
+          const foot = bone(`Bip01_${side}_Foot`);
+          const toe = bone(`Bip01_${side}_Toe0`);
+          if (!thigh || !calf || !foot) continue;
+          const hipJoint = thigh.getWorldPosition(new THREE.Vector3());
+          const upper = calf.getWorldPosition(new THREE.Vector3()).distanceTo(hipJoint);
+          const lower = foot.getWorldPosition(new THREE.Vector3()).distanceTo(calf.getWorldPosition(new THREE.Vector3()));
+          const ankle = new THREE.Vector3(feet[0], feet[1], feet[2] * sign);
+          const reach = ankle.clone().sub(hipJoint);
+          const d = Math.min(reach.length(), upper + lower - 0.005);
+          reach.normalize();
+          const along = (upper * upper - lower * lower + d * d) / (2 * d);
+          const out = new THREE.Vector3(0.75, 0.66, sign * 0.12);
+          out.addScaledVector(reach, -out.dot(reach)).normalize();
+          const knee = hipJoint.clone().addScaledVector(reach, along).addScaledVector(out, Math.sqrt(Math.max(0, upper * upper - along * along)));
+          aimBone(thigh, calf, knee);
+          aimBone(calf, foot, hipJoint.clone().addScaledVector(reach, d));
+          if (toe) aimBone(foot, toe, foot.getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0.14, -0.075, sign * 0.03)));
+        }
+      }
+
       const head = bone('Bip01_Head');
       if (head && helmetColor !== null) {
         const helmet = new THREE.Mesh(
@@ -93,6 +119,14 @@ function seatRealRider(group, placeholder, seed, hip, hands, helmetColor) {
     })
     .catch((err) => console.warn('Rider model failed to load', err));
 }
+
+/** Proportions of the shared base body per model, and where its rider sits (scooter frame, metres). */
+const SCOOTER_SHAPES = {
+  honda_sh: { sx: 1.07, sy: 1.06, sz: 1.02, hip: [-0.14, 0.9, 0], hands: [0.38, 1.07, 0.255], feet: [0.2, 0.45, 0.1] },
+  honda_lead: { sx: 1.12, sy: 0.92, sz: 1.16, hip: [-0.2, 0.8, 0], hands: [0.38, 0.95, 0.27], feet: [0.2, 0.4, 0.115] },
+  vespa: { sx: 0.95, sy: 1.0, sz: 1.12, hip: [-0.12, 0.86, 0], hands: [0.34, 1.02, 0.265], feet: [0.19, 0.43, 0.11] },
+  vinfast: { sx: 1.0, sy: 1.05, sz: 0.9, hip: [-0.13, 0.9, 0], hands: [0.36, 1.06, 0.235], feet: [0.2, 0.445, 0.09] },
+};
 
 function createBikePlateTexture(line1 = '43-C1', line2 = '888.88', bg = '#f8fafc', fg = '#0f172a') {
   const c = document.createElement('canvas');
@@ -391,6 +425,10 @@ export function createVietnameseScooterMesh(
   const isVespa = variant === 'vespa';
   const isVinFast = variant === 'vinfast';
 
+  // One sculpted base body, four silhouettes: SH tall with big wheels, Lead long, low and wide,
+  // Vespa short and round, Evo200 slim and upright
+  const shape = SCOOTER_SHAPES[variant] ?? SCOOTER_SHAPES.honda_sh;
+
   // Wheel spinners wrapper (forwards .rotation.z from physics loop cleanly onto GLB Wheel_F & Wheel_R!)
   const wheelSpinRefs = { glbFront: null, glbRear: null, fbFront: null, fbRear: null };
   const makeWheelProxy = (keyGlb, keyFb) => ({
@@ -462,10 +500,7 @@ export function createVietnameseScooterMesh(
       orient.rotation.y = Math.PI / 2;
       orient.add(clone);
 
-      const sx = isSH ? 1.07 : isLead ? 1.01 : 1.03;
-      const sy = isSH ? 1.06 : isLead ? 0.95 : 1.00;
-      const sz = isVespa || isLead ? 1.12 : 1.02;
-      orient.scale.set(sx, sy, sz);
+      orient.scale.set(shape.sx, shape.sy, shape.sz);
       orient.updateMatrixWorld(true);
 
       const box = new THREE.Box3();
@@ -541,6 +576,52 @@ export function createVietnameseScooterMesh(
       wing.rotation.x = -side * 0.44;
       detailGroup.add(wing);
     }
+  }
+
+  if (isLead) {
+    // Lead: headlamp low on a broad front apron with a chrome V, deep under-seat box bulging at the tail
+    const apron = new THREE.Mesh(new THREE.SphereGeometry(0.2, 18, 12), paintMat);
+    apron.scale.set(0.42, 1.25, 1.05);
+    apron.position.set(0.56, 0.66, 0);
+    const lamp = new THREE.Mesh(new THREE.CapsuleGeometry(0.035, 0.2, 4, 10), headLedMat);
+    lamp.rotation.x = Math.PI / 2;
+    lamp.position.set(0.645, 0.7, 0);
+    detailGroup.add(apron, lamp);
+    for (const side of [-1, 1]) {
+      const garnish = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.22, 0.022), chromeMat);
+      garnish.position.set(0.64, 0.56, side * 0.05);
+      garnish.rotation.x = side * 0.4;
+      detailGroup.add(garnish);
+    }
+    const trunk = new THREE.Mesh(new THREE.SphereGeometry(0.2, 16, 12), paintMat);
+    trunk.scale.set(1.5, 0.7, 1.1);
+    trunk.position.set(-0.6, 0.6, 0);
+    detailGroup.add(trunk);
+  } else if (isVespa) {
+    // Vespa: domed front mudguard with a chrome crest, round steel tail
+    const fender = new THREE.Mesh(new THREE.SphereGeometry(0.2, 18, 10, 0, Math.PI * 2, 0, Math.PI * 0.5), paintMat);
+    fender.scale.set(1.25, 0.8, 0.5);
+    fender.position.set(0.63, 0.3, 0);
+    const crest = new THREE.Mesh(new THREE.CapsuleGeometry(0.012, 0.1, 4, 8), chromeMat);
+    crest.rotation.z = Math.PI / 2 - 0.35;
+    crest.position.set(0.72, 0.46, 0);
+    const rump = new THREE.Mesh(new THREE.SphereGeometry(0.19, 16, 12), paintMat);
+    rump.scale.set(1.2, 0.85, 1.0);
+    rump.position.set(-0.62, 0.56, 0);
+    detailGroup.add(fender, crest, rump);
+  } else if (isVinFast) {
+    // Evo200: flat bench tail with a full-width LED bar, hub motor in the rear wheel, LED ring up front
+    const bench = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.09, 0.24), blackTrimMat);
+    bench.position.set(-0.5, 0.76, 0);
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.035, 0.25), tailLedMat);
+    bar.position.set(-0.76, 0.74, 0);
+    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.13, 20), blackTrimMat);
+    hub.rotation.x = Math.PI / 2;
+    hub.position.set(-0.6, 0.235, 0);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.07, 0.014, 8, 20), headLedMat);
+    ring.rotation.y = Math.PI / 2;
+    ring.position.set(0.6, 0.72, 0);
+    detailGroup.add(bench, bar, hub, ring);
   }
 
   // Sleek Stalk Rear-View Mirrors on Handlebars
@@ -632,7 +713,7 @@ export function createVietnameseScooterMesh(
     const [jCol, hCol, pCol] = outfits[variant] || outfits.honda_sh;
     const rider = buildRealisticVietnameseRider(jCol, hCol, pCol, !withPassenger);
     group.add(rider);
-    seatRealRider(group, rider, riderSeed, [-0.14, 0.86, 0], [0.36, 1.02, 0.255], hCol);
+    seatRealRider(group, rider, riderSeed, shape.hip, shape.hands, hCol, shape.feet);
 
     if (withPassenger) {
       const passenger = buildRealisticPillionPassenger(

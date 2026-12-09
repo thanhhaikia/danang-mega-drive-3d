@@ -123,7 +123,7 @@ const hud = new GpsMapAndTouchHUD({
   onToggleBridge: () => {
     const open = landmarks.triggerSongHanBridge();
     hud.showBanner(
-      open ? 'CẦU SÔNG HÀN ĐANG QUAY MỞ NHỊP GIỮA!' : 'CẦU SÔNG HÀN ĐANG ĐÓNG NHỊP',
+      open ? 'CẦU SÔNG HÀN QUAY 90° MỞ NHỊP GIỮA – XE DỪNG CHỜ' : 'CẦU SÔNG HÀN ĐANG QUAY ĐÓNG NHỊP',
       '#f59e0b'
     );
   },
@@ -196,6 +196,7 @@ function applyQualityProfile(profile) {
 applyQualityProfile(currentQuality);
 applyRealisticAtmosphere(mapBuilder.atmosphere || 'day');
 
+landmarks.isSwingSpanOccupied = () => trafficSystem.isSwingSpanOccupied();
 landmarks.onDragonFireCallback = () => audio.playDragonFire();
 landmarks.onTollSmash = () => trafficSystem.triggerTollSmashWanted();
 landmarks.onPrototypeHeist = () => {
@@ -209,6 +210,7 @@ landmarks.onSpillwayChanged = (open) => {
   }
 };
 
+trafficSystem.signalFor = (x, z, dx, dz, t) => streetscape.signalFor(x, z, dx, dz, t);
 trafficSystem.onWantedChanged = (stars, evading) => hud.setWanted(stars, evading);
 trafficSystem.onEventBanner = (msg, col) => hud.showBanner(msg, col);
 
@@ -280,7 +282,7 @@ function simulate(rawDt, input) {
   mapBuilder.update(dt, elapsed, pPos);
   landmarks.update(dt, elapsed, pPos);
   streetscape.update(rawDt, elapsed, mapBuilder.atmosphere, pPos);
-  trafficSystem.update(dt, elapsed, playerCar, isSongHanOpen);
+  trafficSystem.update(dt, elapsed, playerCar, landmarks.songHanAngle > 0.002 ? 2 : landmarks.songHanOpen ? 1 : 0);
   const stepStart = performance.now();
   world.step(1 / 60, Math.min(dt, 0.05), 2);
   streetscape.signField?.update(dt, playerCar.chassisBody);

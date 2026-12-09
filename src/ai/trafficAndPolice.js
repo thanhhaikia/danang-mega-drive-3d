@@ -7,6 +7,7 @@ import {
   GARAGE_NORTH_POS,
   GARAGE_POS,
   getHanRiverEdges,
+  SONG_HAN_PIVOT,
 } from '../world/mergedMapBuilder.js';
 import {
   createCarDriverFigure,
@@ -25,6 +26,10 @@ import { TrafficRoutes } from './trafficRoutes.js';
 const AI_SOLID_RADIUS = 70; // AI vehicles collide with houses/trees/poles this close to the player
 const STUCK_SPEED = 1.5 / 3.6;
 const STUCK_TIME = 4.5;
+const GATE_CELL = 40;
+const GATE_BRAKE_M = 16; // AI starts braking for a stop line this far out
+const SWING_HALF_SPAN = 41; // Cầu Sông Hàn swing span, measured from its pivot
+const SWING_WAIT_OUTER = 78; // vehicles heading for the span hold inside this radius
 
 // Real Đà Nẵng GPS traffic loops + QL1A Núi Thành two-way highway corridor
 const TRAFFIC_LOOPS = [
@@ -844,6 +849,7 @@ export function createVehicleMesh(kind, colorHex, index = 0) {
         seatDriver(near, createDriverSilhouette(), chosenBrand);
         attachVietnamPlates(near, vietnamPlateNumber(index + 1), {
           height: (chosenBrand.plateY ?? -0.15) - chosenBrand.groundOffsetY,
+          groundY: aiCarSpec.groundOffsetY,
           frontHeight: chosenBrand.procedural === 'truck' ? 0.72 : null,
           scale: chosenBrand.plateScale ?? 1,
         });
@@ -977,7 +983,7 @@ export class TrafficAndPoliceSystem {
     this.recycleTimer = 0;
 
     this.routes = null; // per loop: { 1: forward route, -1: reverse route } along real streets
-    this.stats = { frontBrakes: 0, avoidSteers: 0, stuckReversals: 0, stuckRespawns: 0, spawnRejected: 0, routedLoops: 0, policeSpawns: 0, policeSpawnBlocked: 0 };
+    this.stats = { frontBrakes: 0, avoidSteers: 0, stuckReversals: 0, stuckRespawns: 0, spawnRejected: 0, routedLoops: 0, policeSpawns: 0, policeSpawnBlocked: 0, boxHolds: 0, wrongWaySeconds: 0, wrongWayRespawns: 0 };
 
     this.onWantedChanged = null;
     this.onEventBanner = null;
@@ -1245,6 +1251,13 @@ export class TrafficAndPoliceSystem {
       return { 1: planner.route(loop), [-1]: planner.route([...loop].reverse()).reverse() };
     });
     this.stats.blockedLegs = planner.blockedLegs;
+    // Junction stop lines, bucketed for the per-frame lookup
+    this.gateGrid = new Map();
+    for (const g of this.map.roadNetwork.stopGates()) {
+      const key = Math.floor(g.x / GATE_CELL) * 100000 + Math.floor(g.z / GATE_CELL);
+      if (!this.gateGrid.has(key)) this.gateGrid.set(key, []);
+      this.gateGrid.get(key).push(g);
+    }
     // Waypoint scan: metres of route centre line inside a house/tree/pole footprint, before and after
     const blockedMetres = (pts) => {
       let hit = 0;
@@ -1689,6 +1702,74 @@ export class TrafficAndPoliceSystem {
     }
   }
 
+  /**
+   * Junction rule for unit `u` heading (fx, fz): the speed cap that brings it to rest on the stop
+   * line ahead, or null when it may carry on. It waits on a red/yellow light and whenever it could
+   * not clear the junction (a vehicle stopped just past the far side): never stop inside the box.
+   */
+  _junctionHold(u, fx, fz, elapsed) {
+    if (!this.gateGrid) return null;
+    const pos = u.body.position;
+    const nose = u.kind === 'moto' ? 1.0 : u.kind === 'car' ? 2.2 : 3.8;
+    const cx = Math.floor(pos.x / GATE_CELL);
+    const cz = Math.floor(pos.z / GATE_CELL);
+    for (let i = cx - 1; i <= cx + 1; i++) {
+      for (let j = cz - 1; j <= cz + 1; j++) {
+        const cell = this.gateGrid.get(i * 100000 + j);
+        if (!cell) continue;
+        for (const g of cell) {
+          if (g.dx * fx + g.dz * fz < 0.7) continue;
+          const rx = g.x - pos.x;
+          const rz = g.z - pos.z;
+          const ahead = rx * g.dx + rz * g.dz - nose; // nose to stop line
+          if (ahead < -0.8 || ahead > GATE_BRAKE_M) continue; // past the line: committed, clear the box
+          if (Math.abs(rx * g.dz - rz * g.dx) > g.halfW + 0.5) continue;
+          const signal = this.signalFor?.(g.x, g.z, g.dx, g.dz, elapsed);
+          let hold = signal === 'R' || (signal === 'Y' && ahead > 2);
+          if (!hold) {
+            // Room on the far side? A stopped vehicle within two car lengths of the exit blocks it
+            for (const pool of [this.trafficPool, this.policePool]) {
+              for (const o of pool) {
+                if (o === u || !o.active || Math.abs(o.currentSpeed ?? 0) > 1.5) continue;
+                const ox = o.body.position.x - g.x;
+                const oz = o.body.position.z - g.z;
+                const along = ox * g.dx + oz * g.dz;
+                if (along > g.box - 2 && along < g.box + nose * 2 + 6 && Math.abs(ox * g.dz - oz * g.dx) < g.halfW) hold = true;
+              }
+            }
+            if (hold) this.stats.boxHolds += 1;
+          }
+          if (hold) return Math.max(0, ahead - 0.2) * 1.4;
+        }
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Cầu Sông Hàn swing span. `state`: 0 closed, 1 about to open (span still in line), 2 turned.
+   * Vehicles heading for the span wait at its ends; those already on it drive off before it turns.
+   */
+  _bridgeHold(pos, yaw, state) {
+    if (!state) return false;
+    const dx = SONG_HAN_PIVOT.x - pos.x;
+    const dz = SONG_HAN_PIVOT.z - pos.z;
+    const d = Math.hypot(dx, dz);
+    if (d > SWING_WAIT_OUTER) return false;
+    if (d < SWING_HALF_SPAN) return state === 2;
+    return dx * Math.cos(yaw) - dz * Math.sin(yaw) > 0;
+  }
+
+  /** Any vehicle still on the swing span (the bridge waits for them before turning). */
+  isSwingSpanOccupied() {
+    for (const pool of [this.trafficPool, this.policePool]) {
+      for (const u of pool) {
+        if (u.active && Math.hypot(u.body.position.x - SONG_HAN_PIVOT.x, u.body.position.z - SONG_HAN_PIVOT.z) < SWING_HALF_SPAN) return true;
+      }
+    }
+    return false;
+  }
+
   _steerTowards(unit, targetX, targetZ, targetSpeed, dt, isSongHanOpen, leanMoto = false) {
     const pos = unit.body.position;
     if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y) || !Number.isFinite(pos.z)) {
@@ -1711,9 +1792,7 @@ export class TrafficAndPoliceSystem {
     unit.yaw = (Number.isFinite(unit.yaw) ? unit.yaw : 0) + Math.sign(diff) * Math.min(Math.abs(diff), turnRate * dt);
 
     let desiredSpd = targetSpeed;
-    if (isSongHanOpen && Math.abs(pos.z + 1228) < 28 && pos.x > -105 && pos.x < 45) {
-      desiredSpd = 0;
-    }
+    if (this._bridgeHold(pos, unit.yaw, isSongHanOpen)) desiredSpd = 0;
 
     unit.currentSpeed += (desiredSpd - unit.currentSpeed) * Math.min(1, dt * 3.6);
     const vx = Math.cos(unit.yaw) * unit.currentSpeed;
@@ -1823,7 +1902,7 @@ export class TrafficAndPoliceSystem {
       }
 
       let spd = u.baseSpeed;
-      let validStop = isSongHanOpen && Math.abs(pos.z + 1228) < 28 && pos.x > -105 && pos.x < 45;
+      let validStop = this._bridgeHold(pos, u.yaw, isSongHanOpen);
       const dPlayer = Math.hypot(pPos.x - pos.x, pPos.z - pos.z);
       if (dPlayer < 17) {
         const dot = ((pPos.x - pos.x) * Math.cos(u.yaw) + (pPos.z - pos.z) * -Math.sin(u.yaw)) / (dPlayer || 1);
@@ -1864,6 +1943,28 @@ export class TrafficAndPoliceSystem {
           u.avoidTurn = ahead;
           this.stats.avoidSteers += dt;
         }
+
+        const fx = Math.cos(u.yaw);
+        const fz = -Math.sin(u.yaw);
+        const cap = this._junctionHold(u, fx, fz, elapsed);
+        if (cap !== null && cap < spd) {
+          spd = cap;
+          validStop = true;
+        }
+        // Against the lane (dot <= 0 with the route direction) for over a second: put it back on its lane
+        const lane = this.map.roadNetwork?.laneDirAt(pos.x, pos.z, 2);
+        const againstOneWay = Boolean(lane?.road.paired) && fx * lane.dx + fz * lane.dz < -0.3;
+        if ((fx * segDx + fz * segDz <= 0 || againstOneWay) && ahead === 'clear') {
+          u.wrongWayTimer = (u.wrongWayTimer || 0) + dt;
+          this.stats.wrongWaySeconds += dt;
+          if (u.wrongWayTimer > 1.2) {
+            u.wrongWayTimer = 0;
+            if (this._respawn(u, pPos) || this._respawn(u, pPos, Infinity)) {
+              this.stats.wrongWayRespawns++;
+              continue;
+            }
+          }
+        } else u.wrongWayTimer = 0;
 
         // Stuck: wants to move but has not for 4.5 s (queues and red-light style stops excluded)
         const moved = Math.hypot(pos.x - (u.lastX ?? pos.x), pos.z - (u.lastZ ?? pos.z)) / dt;

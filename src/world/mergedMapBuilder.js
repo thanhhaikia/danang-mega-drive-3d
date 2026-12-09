@@ -86,7 +86,7 @@ export const REGIONS = [
     shortName: '7. Đèo Sơn Trà',
     color: '#c084fc',
     center: { x: 1850, z: -2150 },
-    spawn: { x: 1835, y: 1.1, z: -1760, yaw: 1.68 },
+    spawn: { x: 1802.5, y: 1.1, z: -1720, yaw: 1.571 }, // dry street at the foot of the pass, heading north
     desc: 'Cung đèo uốn lượn leo lên Bán đảo Sơn Trà – Chùa Linh Ứng ngắm toàn cảnh vịnh Đà Nẵng.',
   },
   {
@@ -100,6 +100,7 @@ export const REGIONS = [
   },
 ];
 
+export const SONG_HAN_PIVOT = { x: -31, z: -1228 }; // centre of the Cầu Sông Hàn swing span
 export const GARAGE_POS = { x: -395, z: -520 }; // Bạch Đằng Service Garage
 export const GARAGE_NORTH_POS = { x: 1785, z: -115 }; // Võ Văn Kiệt - Mỹ Khê Showroom Garage
 export const PROTOTYPE_HEIST_POS = { x: 520, z: -195 }; // Cá Chép Hóa Rồng / Marina Supercar Plaza
@@ -145,7 +146,8 @@ export function getHanRiverEdges(z) {
 // Real My Khe Beach coastline X position as a function of Z
 export function getMyKheSandStartX(z) {
   // Gently curves NNW -> SSE matching real Vo Nguyen Giap / My Khe Beach shoreline!
-  return 2025 + z * 0.24;
+  // North of Phạm Văn Đồng beach the coast swings east into the Sơn Trà peninsula
+  return 2025 + z * 0.24 + Math.max(0, -1480 - z) * 2.2;
 }
 
 export function addSmoothRampBox(

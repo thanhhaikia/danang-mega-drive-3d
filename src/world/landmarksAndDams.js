@@ -15,6 +15,8 @@ import {
 } from './mergedMapBuilder.js';
 import { loadFerrariModel } from '../vehicle/multiSurfaceCar.js';
 
+export const SONG_HAN_SWING_S = 7; // seconds for the swing span to turn 90°
+
 export class LandmarksAndDams {
   constructor(mapBuilder) {
     this.map = mapBuilder;
@@ -45,7 +47,7 @@ export class LandmarksAndDams {
     this.swingSpanBody = null;
     this.songHanBaseYaw = Math.atan2(62, 458); // exact real ENE azimuth!
     this.songHanOpen = false;
-    this.songHanTimer = 26.0;
+    this.songHanHold = 0;
     this.songHanAngle = 0;
     this.swingWarningLights = [];
 
@@ -539,9 +541,10 @@ export class LandmarksAndDams {
     }
   }
 
+  /** Key B: the swing span turns 90° and stays there until asked to close again. */
   triggerSongHanBridge(forceState = null) {
     this.songHanOpen = forceState !== null ? forceState : !this.songHanOpen;
-    this.songHanTimer = this.songHanOpen ? 16.0 : 28.0;
+    this.songHanHold = 0;
     return this.songHanOpen;
   }
 
@@ -558,8 +561,9 @@ export class LandmarksAndDams {
     return this.spillwayOpen;
   }
 
+  /** True while the span is open or turning either way: nothing may drive onto it. */
   isSongHanOpen() {
-    return this.songHanOpen || this.songHanAngle > 0.15;
+    return this.songHanOpen || this.songHanAngle > 0.002;
   }
 
   isSpillwayOpen() {
@@ -652,11 +656,14 @@ export class LandmarksAndDams {
     }
 
     // Song Han Swing Bridge
-    this.songHanTimer -= dt;
-    if (this.songHanTimer <= 0) this.triggerSongHanBridge();
-
-    const targetAngle = this.songHanOpen ? 1.22 : 0;
-    this.songHanAngle += (targetAngle - this.songHanAngle) * Math.min(1, dt * 1.9);
+    // Constant rate: 90° in SONG_HAN_SWING_S. Opening waits (at most 8 s) for traffic to leave the span.
+    const targetAngle = this.songHanOpen ? Math.PI / 2 : 0;
+    if (this.songHanOpen && this.songHanAngle === 0 && this.songHanHold < 8 && this.isSwingSpanOccupied?.()) {
+      this.songHanHold += dt;
+    } else {
+      const stepAngle = (Math.PI / 2 / SONG_HAN_SWING_S) * dt;
+      this.songHanAngle += Math.max(-stepAngle, Math.min(stepAngle, targetAngle - this.songHanAngle));
+    }
 
     if (this.swingSpanGroup && this.swingSpanBody) {
       const totalYaw = this.songHanBaseYaw + this.songHanAngle;

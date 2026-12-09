@@ -211,10 +211,13 @@ const raycaster = new THREE.Raycaster();
 export function attachVietnamPlates(
   holder,
   text,
-  { height = 0.54, scale = 1, bg, fg, frontHeight = null, frontScale = null } = {}
+  { height = 0.54, scale = 1, bg, fg, frontHeight = null, frontScale = null, groundY = null } = {}
 ) {
   holder.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(holder);
+  // `groundY`: where the tyres stand. Some scans carry stray geometry far below the car, which
+  // would otherwise drag the plates underground with the bounding box
+  if (groundY !== null) box.min.y = groundY;
   const inv = holder.matrixWorld.clone().invert();
   const targets = [];
   holder.traverse((o) => {

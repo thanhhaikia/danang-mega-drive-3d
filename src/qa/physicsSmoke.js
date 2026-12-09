@@ -203,7 +203,7 @@ export async function runPhysicsSmoke(game, { onLog = () => {}, only = null } = 
         const pass = sign.down && kept > 0.8 && kept < 0.93 && post.minUp > 0.8;
         record('sign hit at speed', pass, `down=${sign.down} speed ${(before * 3.6).toFixed(1)} -> ${(after * 3.6).toFixed(1)} km/h (kept ${(kept * 100).toFixed(0)} %) closest=${closest.toFixed(2)} m y=${body.position.y.toFixed(2)} signsNear=${signs.nearCount} signsDown=${signs.downCount}`);
 
-        // Same sign type at walking pace: the post still gives way and the car is not stopped dead
+        // Same sign type at 9 km/h: the post leans out of the way and the car is not stopped
         const other = candidates.find((s) => !s.down && s !== sign);
         if (other) {
           let from = null;
@@ -216,9 +216,20 @@ export async function runPhysicsSmoke(game, { onLog = () => {}, only = null } = 
           if (from) {
             const yaw2 = Math.atan2(-(other.z - from[1]), other.x - from[0]);
             place(from[0], from[1], yaw2, 2.5);
-            run(200, (i) => (speed(body) < 2.5 && i < 150 ? { ...IDLE, throttle: 0.4 } : IDLE));
+            let maxLean = 0;
+            let slowest = 99;
+            run(200, (i) => {
+              maxLean = Math.max(maxLean, other.angle);
+              if (i > 20 && i < 150) slowest = Math.min(slowest, speed(body));
+              return speed(body) < 2.5 && i < 150 ? { ...IDLE, throttle: 0.4 } : IDLE;
+            });
+            run(90, () => IDLE);
             const passed = (body.position.x - other.x) * Math.cos(from[2]) + (body.position.z - other.z) * Math.sin(from[2]) < -1;
-            record('sign falls at a slow touch', other.down && passed, `down=${other.down} drovePast=${passed}`);
+            record(
+              'sign under 12 km/h leans, springs back, car not stopped',
+              !other.down && passed && maxLean > 0.15 && other.angle < 0.02 && slowest > 1,
+              `down=${other.down} drovePast=${passed} maxLean=${maxLean.toFixed(2)} rad endLean=${other.angle.toFixed(2)} slowest=${(slowest * 3.6).toFixed(1)} km/h`
+            );
           }
         }
         done = true;
@@ -459,6 +470,186 @@ export async function runPhysicsSmoke(game, { onLog = () => {}, only = null } = 
     }
     playerCar.cameraMode = 0;
     record('camera stays in front of the wall behind the car', inWall === 0 && behind === 0, `frames=${frames} inWall=${inWall} behindFacade=${behind}`);
+  }
+
+  // 5c2. Kia Carnival (tall single-shell body): tyres on the road at every region spawn, first-person camera above the roof
+  if (want('carnival')) {
+    const was = playerCar.currentBrand.id;
+    const load = async (id) => {
+      playerCar.selectCarBrand(id);
+      for (let n = 0; n < 300 && !playerCar.modelReady; n++) await new Promise((resolve) => setTimeout(resolve, 100));
+    };
+    await load('kia_carnival');
+    const bad = [];
+    let worst = 0;
+    for (const r of REGIONS) {
+      teleportPlayer(r.spawn.x, r.spawn.z, r.spawn.yaw);
+      run(150, { ...IDLE, handbrake: true });
+      playerCar.chassisGroup.position.copy(body.position);
+      playerCar.chassisGroup.quaternion.copy(body.quaternion);
+      playerCar.chassisGroup.updateMatrixWorld(true);
+      // Measured against what each wheel ray actually stands on (ramps and decks included)
+      let tyre = 0;
+      let ride = 0;
+      let contacts = 0;
+      for (const w of playerCar.vehicle.wheelInfos) {
+        if (!w.isInContact) continue;
+        contacts++;
+        const y = w.raycastResult.hitPointWorld.y;
+        tyre = Math.max(tyre, Math.abs(w.worldTransform.position.y - w.radius - y));
+        ride = Math.max(ride, Math.abs(body.position.y + playerCar.currentBrand.groundOffsetY - y));
+      }
+      worst = Math.max(worst, tyre, ride);
+      if (contacts < 4 || tyre > 0.08 || ride > 0.12) bad.push(`${r.id}: wheels down ${contacts}/4 tyre ${tyre.toFixed(2)} body ${ride.toFixed(2)}`);
+    }
+    playerCar.cameraMode = 2;
+    for (let i = 0; i < 30; i++) {
+      run(1, { ...IDLE, handbrake: true });
+      playerCar.updateCamera(game.camera, DT);
+    }
+    playerCar.cameraMode = 0;
+    const roofGap = game.camera.position.y - body.position.y - ((playerCar.bonnetCam?.y ?? 0) - 0.22);
+    record('Kia Carnival: on the road at every spawn, camera clear of the roof', bad.length === 0 && playerCar.bonnetCam !== null && roofGap > 0.15, bad.join('; ') || `${REGIONS.length} spawns, worst offset ${worst.toFixed(3)} m, camera ${roofGap.toFixed(2)} m above the roof`);
+    await load(was);
+  }
+
+  // 5c3. Junction rules: wait on the stop line 3-4 m before the zebra, keep the box clear, no wrong-way driving
+  if (want('junction')) {
+    const others = ts.trafficPool.filter((u) => u.active);
+    const u = others.find((o) => o.kind === 'car') ?? others[0];
+    const saved = { signalFor: ts.signalFor, recycle: ts._recycleFarTrafficNearPlayer };
+    ts._recycleFarTrafficNearPlayer = () => {};
+    // A stop line that one of the routes drives through, away from the player's other test sites
+    let pick = null;
+    for (let li = 0; li < ts.routes.length && !pick; li++) {
+      const loop = ts.routes[li]?.[1];
+      if (!loop) continue;
+      for (let i = 0; i < loop.length && !pick; i++) {
+        const a = loop[i];
+        const b = loop[(i + 1) % loop.length];
+        const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+        const dx = (b[0] - a[0]) / len;
+        const dz = (b[1] - a[1]) / len;
+        if (len < 40) continue;
+        for (const cell of ts.gateGrid.values()) {
+          for (const g of cell) {
+            const t = (g.x - a[0]) * dx + (g.z - a[1]) * dz;
+            if (g.dx * dx + g.dz * dz < 0.98 || t < 24 || t > len - 4) continue;
+            if (Math.abs((g.x - a[0]) * dz - (g.z - a[1]) * dx) > 1.5) continue;
+            // Straight, obstacle-free run-up and no other stop line on the way
+            let clear = true;
+            for (let d = 0; d <= 22 && clear; d += 2) clear = !col.wallHit(g.x - g.dx * d, g.z - g.dz * d, 2.6);
+            if (clear) pick = { g, li, i, n: loop.length };
+          }
+        }
+      }
+    }
+    if (!pick) record('junction rules', false, 'no stop line on any route');
+    else {
+      const { g } = pick;
+      const yaw = Math.atan2(-g.dz, g.dx);
+      const nose = u.kind === 'moto' ? 1.0 : u.kind === 'car' ? 2.2 : 3.8;
+      for (const o of others) if (o !== u) ts._parkUnit(o, false);
+      for (const p of ts.policePool) if (p.active) ts._parkUnit(p, true);
+      const lane = ts._laneOffset(u, ts.routes[pick.li][1][(pick.i + 1) % pick.n]);
+      const put = (back, heading = yaw) => {
+        u.loopIdx = pick.li;
+        u.dir = 1;
+        u.prevWpIdx = pick.i;
+        u.wpIdx = (pick.i + 1) % pick.n;
+        u.yaw = heading;
+        u.currentSpeed = u.baseSpeed;
+        u.knockedTimer = 0;
+        u.reverseTimer = 0;
+        u.stuckTimer = 0;
+        u.displaced = false;
+        u.body.position.set(g.x - g.dx * back - g.dz * lane, map.getElevationAt(g.x, g.z) + 0.06, g.z - g.dz * back + g.dx * lane);
+        u.body.velocity.set(0, 0, 0);
+      };
+      const toLine = () => (g.x - u.body.position.x) * g.dx + (g.z - u.body.position.z) * g.dz - nose;
+      // Player parked well to the side: near enough to keep the unit live, out of its way
+      place(g.x - g.dx * 30 + g.dz * 40, g.z - g.dz * 30 - g.dx * 40, yaw, 0);
+
+      // a) red light
+      ts.signalFor = () => 'R';
+      put(20);
+      run(420, { ...IDLE, handbrake: true });
+      const redGap = toLine();
+      const redSpeed = Math.abs(u.currentSpeed);
+      // b) green, but a car is stopped right past the far side: wait before the box
+      ts.signalFor = () => 'G';
+      const blocker = others.find((o) => o !== u);
+      blocker.active = true;
+      blocker.body.collisionResponse = true;
+      blocker.currentSpeed = 0;
+      blocker.knockedTimer = 1e9; // stays where it is put
+      blocker.body.position.set(g.x + g.dx * (g.box + 4) - g.dz * lane, map.getElevationAt(g.x, g.z) + 0.3, g.z + g.dz * (g.box + 4) + g.dx * lane);
+      blocker.body.velocity.set(0, 0, 0);
+      blocker.body.type = 2; // static while it blocks
+      let deepest = redGap;
+      run(300, { ...IDLE, handbrake: true }, () => {
+        deepest = Math.min(deepest, toLine());
+      });
+      const boxGap = deepest;
+      // c) exit free again: it drives through
+      blocker.body.type = 1;
+      blocker.knockedTimer = 0;
+      ts._parkUnit(blocker, false);
+      run(420, { ...IDLE, handbrake: true });
+      const crossed = -toLine();
+      // d) turned against the lane: facing the lane direction again (or re-seated) within 3 s
+      put(20, yaw + Math.PI);
+      run(180, { ...IDLE, handbrake: true });
+      const seg = ts._loop(u);
+      const w0 = seg[u.prevWpIdx];
+      const w1 = seg[u.wpIdx];
+      const dot = (Math.cos(u.yaw) * (w1[0] - w0[0]) - Math.sin(u.yaw) * (w1[1] - w0[1])) / (Math.hypot(w1[0] - w0[0], w1[1] - w0[1]) || 1);
+
+      ts.signalFor = saved.signalFor;
+      ts._recycleFarTrafficNearPlayer = saved.recycle;
+      for (const o of others) if (!o.active) (o.active = true), (o.body.collisionResponse = true), respawn(o, body.position);
+      const zebraGap = redGap + 3.5;
+      record(
+        'junction: stop line 3-4 m before the zebra, box kept clear, no wrong-way',
+        redSpeed < 0.3 && redGap > -0.5 && redGap < 1 && boxGap > -0.8 && crossed > g.box - 4 && dot > 0,
+        `red: nose ${zebraGap.toFixed(2)} m before the zebra at ${(redSpeed * 3.6).toFixed(1)} km/h; blocked exit: nose stays ${boxGap.toFixed(2)} m from the line; freed: ${crossed.toFixed(1)} m past (box ${g.box.toFixed(1)} m); reversed car lane dot=${dot.toFixed(2)}; gates=${[...ts.gateGrid.values()].reduce((n, c) => n + c.length, 0)}`
+      );
+    }
+  }
+
+  // 5c4. Cầu Sông Hàn: B turns the span 90° in 6-8 s, it stays open, AI waits off the span
+  if (want('bridge')) {
+    const lm = game.landmarks;
+    lm.triggerSongHanBridge(false);
+    run(480, { ...IDLE, handbrake: true });
+    teleportPlayer(-355, -1184, 0.132);
+    const u = ts.trafficPool.find((o) => o.active);
+    const savedRecycle = ts._recycleFarTrafficNearPlayer;
+    ts._recycleFarTrafficNearPlayer = () => {};
+    const far = () => Math.hypot(u.body.position.x + 31, u.body.position.z + 1228);
+    const aim = Math.atan2(62, 458); // along the bridge, heading east
+    u.yaw = aim;
+    u.knockedTimer = 0;
+    u.reverseTimer = 0;
+    u.body.position.set(-31 - Math.cos(aim) * 70, map.getElevationAt(-100, -1218) + 0.06, -1228 + Math.sin(aim) * 70);
+    game.hud.cb.onToggleBridge();
+    let t0 = -1;
+    let t1 = -1;
+    let closest = 99;
+    let t = 0;
+    run(60 * 40, { ...IDLE, handbrake: true }, () => {
+      t += DT;
+      if (t0 < 0 && lm.songHanAngle > 0) t0 = t;
+      if (t1 < 0 && lm.songHanAngle >= Math.PI / 2 - 1e-6) t1 = t;
+      if (lm.songHanAngle > 0) closest = Math.min(closest, far());
+    });
+    const swing = t1 - t0;
+    const deg = (lm.songHanAngle * 180) / Math.PI;
+    const stillOpen = lm.songHanOpen && lm.isSongHanOpen();
+    lm.triggerSongHanBridge(false);
+    run(480, { ...IDLE, handbrake: true });
+    ts._recycleFarTrafficNearPlayer = savedRecycle;
+    record('Cầu Sông Hàn: 90° in 6-8 s, stays open, AI waits', swing >= 6 && swing <= 8 && Math.abs(deg - 90) < 0.01 && stillOpen && closest > 41 && lm.songHanAngle === 0, `swing=${swing.toFixed(2)} s angle=${deg.toFixed(1)}° after 40 s open=${stillOpen} AI closest to pivot=${closest.toFixed(1)} m (span 39.5 m) closed again=${lm.songHanAngle === 0}`);
   }
 
   // 5d. Mỹ Khê: the GPS spawn looks out to sea and every beach umbrella stands in sand

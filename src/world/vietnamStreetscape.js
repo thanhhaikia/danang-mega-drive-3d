@@ -429,6 +429,20 @@ export class VietnamStreetscape {
    *  - Live 2-digit 7-segment LED Countdown Timer ("Đồng hồ đếm ngược giây 16..01")
    *  - Lower pole-mounted repeater signal for motorcyclists + additive LED bloom sprite!
    */
+  /**
+   * Signal shown to traffic heading (dx, dz) at (x, z): 'G', 'Y' or 'R'; null where no light stands
+   * within 45 m. The heads face the main street; the cross street gets the opposite phase.
+   */
+  signalFor(x, z, dx, dz, elapsed) {
+    for (const tl of this.trafficLights) {
+      if (Math.abs(tl.x - x) > 45 || Math.abs(tl.z - z) > 45) continue;
+      const t = (elapsed + tl.phaseOffset) % 34;
+      if (Math.abs(dx * tl.axisX + dz * tl.axisZ) > 0.7) return t < 16 ? 'G' : t < 19 ? 'Y' : 'R';
+      return t < 20 ? 'R' : t < 31 ? 'G' : 'Y';
+    }
+    return null;
+  }
+
   _buildTrafficLightsAtIntersections() {
     const spots = [
       // Cầu Rồng West Roundabout (right ahead of default spawn!)
@@ -577,6 +591,10 @@ export class VietnamStreetscape {
         cdTex,
         lastSecondKey: '',
         phaseOffset: s.phase,
+        x: s.x,
+        z: s.z,
+        axisX: Math.cos(s.yaw),
+        axisZ: -Math.sin(s.yaw),
       });
     });
   }

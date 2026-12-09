@@ -60,4 +60,10 @@ export const VN_LINEUP = [
 ];
 
 // Codes for the entries that already existed in the base catalog
+// A model without a GLB of its own says so in its name wherever that name is shown
+const LOOKALIKE = { bmw_g05: 'BMW X5', mazda_cx5: 'Mazda CX-5', kia_k3: 'Kia K3', vf9: 'VF 9' };
+for (const spec of VN_LINEUP) {
+  if (spec.bodyFrom) spec.name += ` (dáng ${LOOKALIKE[spec.bodyFrom] ?? spec.bodyFrom})`;
+}
+
 export const BASE_CATALOG_CODES = { kia: 11, vespa: 26, vinfast: 28 };

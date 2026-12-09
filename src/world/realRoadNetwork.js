@@ -9,6 +9,7 @@ const SIGN_KINDS = {
 const KERB_H = 0.16;
 const MEDIAN_H = 0.22;
 const CELL = 48;
+export const STOP_LINE_GAP = 3.5; // m between the stop line and the zebra crossing
 const RANK = {
   trunk: 5,
   primary: 4,
@@ -583,6 +584,51 @@ export class RealRoadNetwork {
     }
   }
 
+  /** Direction of travel of the road under (x, z): unit tangent of its nearest segment, or null. */
+  laneDirAt(x, z, minRank = 1) {
+    const cell = this._cell(x, z);
+    if (!cell) return null;
+    for (const s of cell) {
+      const r = s.road;
+      if (r.rank < minRank) continue;
+      const px = x - s.ax;
+      const pz = z - s.az;
+      const t = px * s.dx + pz * s.dz;
+      if (t < -0.5 || t > s.len + 0.5) continue;
+      if (Math.abs(pz * s.dx - px * s.dz) < r.halfW) return { road: r, dx: s.dx, dz: s.dz };
+    }
+    return null;
+  }
+
+  /**
+   * Where traffic entering each junction has to wait: `STOP_LINE_GAP` before the zebra, facing
+   * (dx, dz). `box` is the distance from the stop line to the far side of the junction.
+   */
+  stopGates() {
+    const gates = [];
+    for (const road of this.roads) {
+      for (const c of road.crossings ?? []) {
+        if (!c.entering && road.paired) continue; // one-way carriageway: nobody enters against it
+        const dir = c.entering ? 1 : -1;
+        const s = c.entering ? c.s0 - STOP_LINE_GAP : c.s1 + STOP_LINE_GAP;
+        const p = this._pointAt(road, s);
+        // The junction starts 1.5 m past the zebra; probe just inside it for the street being crossed
+        const q = this._pointAt(road, c.entering ? c.s1 + 3.5 : c.s0 - 3.5);
+        const other = this.roadAt(q.x, q.z, road, 0.3, 2);
+        const across = other ? other.halfW * 2 : 10;
+        gates.push({
+          x: p.x,
+          z: p.z,
+          dx: p.tx * dir,
+          dz: p.tz * dir,
+          halfW: road.halfW,
+          box: STOP_LINE_GAP + 3 + 1.5 + across + 1.5 + 3,
+        });
+      }
+    }
+    return gates;
+  }
+
   // ---------- paint ----------
   _findCrossings(road) {
     road.crossings = [];
@@ -615,7 +661,7 @@ export class RealRoadNetwork {
 
   _emitPaint(road) {
     const { halfW } = road;
-    const nearCrossing = (s) => road.crossings.some((c) => s > c.s0 - 2.5 && s < c.s1 + 2.5);
+    const nearCrossing = (s) => road.crossings.some((c) => s > c.s0 - STOP_LINE_GAP - 1.5 && s < c.s1 + STOP_LINE_GAP + 1.5);
     const clear = (s, o) => {
       if (nearCrossing(s)) return false;
       const p = this._pointAt(road, s);
@@ -659,7 +705,7 @@ export class RealRoadNetwork {
         this._paintQuad(road, 'paintWhite', c.s0, c.s1, o, o + 0.45);
       }
       // Stop line for the traffic that drives into the junction (right-hand traffic)
-      const stopS = c.entering ? c.s0 - 1.3 : c.s1 + 1.0;
+      const stopS = c.entering ? c.s0 - STOP_LINE_GAP - 0.3 : c.s1 + STOP_LINE_GAP;
       if (road.paired) {
         if (c.entering) this._paintQuad(road, 'paintWhite', stopS, stopS + 0.3, -halfW + 0.4, halfW - 0.4);
       } else if (c.entering) {
