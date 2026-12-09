@@ -6,7 +6,7 @@
 - Cầu Rồng: bỏ hẹn giờ tự phun lửa/nước, chỉ phím F/G bật. Tia nước là một ống parabol từ miệng rồng (vươn 54 m, cao 5,9 m), giọt nước bay theo cùng quỹ đạo.
 - Đèn pha: SpotLight nhắm điểm cách xe 24 m, cường độ 110, thêm vệt sáng dài 28 m trên mặt đường.
 - Dịch chuyển/spawn: ưu tiên làn không có vật cản và không có xe AI/CSGT trong bán kính 4 m.
-- Biển số: chữ tự thu nhỏ cho vừa khung; biển bám theo điểm nhô nhất của cản trong cả chiều cao biển nên không còn chìm mép vào thân xe.
+- Biển số: chữ tự thu nhỏ cho vừa khung; biển bám theo điểm nhô nhất của cản trong cả chiều cao biển nên không còn chìm mép vào thân xe. Biển xe máy nằm trên chắn bùn sau và tự dời ra ngoài đuôi thân xe của từng mẫu.
 
 ## v0.6.0 – PR #5 (phụ lục 5)
 

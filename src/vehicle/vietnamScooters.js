@@ -528,6 +528,27 @@ export function createVietnameseScooterMesh(
 
       glbHolder.add(orient);
       fallbackHolder.visible = false;
+
+      // The tail of the body ends at a different place on each variant: bring the plate out past it
+      group.updateWorldMatrix(true, true);
+      const solid = [];
+      orient.traverse((c) => {
+        if (!c.isMesh) return;
+        for (let o = c; o && o !== group; o = o.parent) if (!o.visible) return;
+        solid.push(c);
+      });
+      const ray = new THREE.Raycaster();
+      const { width, height } = plate.geometry.parameters;
+      const normal = new THREE.Vector3(0, 0, 1).transformDirection(plate.matrixWorld);
+      let proud = 0;
+      for (const u of [-0.5, 0, 0.5])
+        for (const v of [-0.5, 0, 0.5]) {
+          const from = plate.localToWorld(new THREE.Vector3(u * width, v * height, 0.6));
+          ray.set(from, normal.clone().negate());
+          const hit = ray.intersectObjects(solid, false)[0];
+          if (hit) proud = Math.max(proud, plate.worldToLocal(hit.point.clone()).z);
+        }
+      if (proud > 0) plate.translateZ(proud + 0.012);
     })
     .catch(() => {});
 
@@ -707,10 +728,14 @@ export function createVietnameseScooterMesh(
     new THREE.PlaneGeometry(0.155, 0.115),
     new THREE.MeshBasicMaterial({ map: plateTex })
   );
-  plate.position.set(-0.785, 0.50, 0);
+  plate.position.set(-0.021, 0.02, 0);
   plate.rotation.y = -Math.PI / 2;
-  plate.rotation.z = 0.22;
-  detailGroup.add(tailLamp, rearFender, plate);
+  // Lies on the rear face of the mudguard and leans back with it
+  const plateHolder = new THREE.Group();
+  plateHolder.position.copy(rearFender.position);
+  plateHolder.rotation.z = rearFender.rotation.z;
+  plateHolder.add(plate);
+  detailGroup.add(tailLamp, rearFender, plateHolder);
 
   // 4. Anatomically Proportioned 3D Vietnamese Rider & Optional Pillion Passenger
   if (withRider) {
