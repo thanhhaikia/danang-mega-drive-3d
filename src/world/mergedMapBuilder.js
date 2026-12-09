@@ -93,6 +93,7 @@ export const REGIONS = [
     color: '#c084fc',
     center: { x: 1850, z: -2150 },
     spawn: { x: 1802.5, y: 1.1, z: -1720, yaw: 1.571 }, // dry street at the foot of the pass, heading north
+    bounds: { minX: 1200, maxZ: -1000 }, // teleports stay on the peninsula
     desc: 'Cung đèo uốn lượn leo lên Bán đảo Sơn Trà – Chùa Linh Ứng ngắm toàn cảnh vịnh Đà Nẵng.',
   },
   {

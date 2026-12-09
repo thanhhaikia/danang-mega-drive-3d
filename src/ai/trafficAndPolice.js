@@ -101,6 +101,19 @@ const CSGT_QUEUE_GAP = 7; // between two cruisers, centre to centre
 const CSGT_QUEUE_LANE = 2.6; // half-width of the path a cruiser has to find clear
 const CSGT_PIT_CLOSING = 4; // m/s
 const CSGT_STANDING_SPEED = 1.5; // m/s
+// Cầu Trần Thị Lý deck centre line between the two ramps, and lane centres right of it
+const TTL_DECK = { ax: -160, az: 1254, bx: 665, bz: 1137, halfW: 13 };
+const TTL_CAR_LANE = 4.6;
+const TTL_MOTO_LANE = 9.4;
+function onTranThiLyDeck(x, z) {
+  const { ax, az, bx, bz, halfW } = TTL_DECK;
+  const len = Math.hypot(bx - ax, bz - az);
+  const dx = (bx - ax) / len;
+  const dz = (bz - az) / len;
+  const t = (x - ax) * dx + (z - az) * dz;
+  return t >= 0 && t <= len && Math.abs((x - ax) * -dz + (z - az) * dx) < halfW;
+}
+const QL1A_TURN_LEG = 200; // the short legs joining the two QL1A carriageways at the loop ends
 const HW_LEFT_LANE = -3.2;
 const HW_RIGHT_LANE = 0.9;
 const HW_MOTO_LANE = 5.0;
@@ -1254,6 +1267,8 @@ export class TrafficAndPoliceSystem {
     if (wp.length < 3) return unit.laneOffset ?? (unit.loopIdx === 6 ? -1.2 : 2.4);
     const halfW = wp[2];
     const moto = unit.kind === 'moto';
+    // Cầu Trần Thị Lý: 3 lanes each way either side of the pylon plinths on the centre line
+    if (onTranThiLyDeck(wp[0], wp[1])) return moto ? TTL_MOTO_LANE : TTL_CAR_LANE;
     if (wp[3]) return moto ? halfW * 0.55 : -halfW * 0.15; // one-way carriageway
     return moto ? Math.max(1.2, Math.min(halfW - 0.9, 5.0)) : Math.max(1.0, Math.min(halfW * 0.5, 2.6));
   }
@@ -1342,6 +1357,38 @@ export class TrafficAndPoliceSystem {
     return Boolean(this.map.streetColliders?.wallHit(x, z, r));
   }
 
+  /** True when any of 15 points over a 4.8 × 2.1 m car body at (x, z, yaw) lies in a house, tree or pole footprint. */
+  footprintBlocked(x, z, yaw) {
+    const fx = Math.cos(yaw);
+    const fz = -Math.sin(yaw);
+    for (const a of [-2.4, -1.2, 0, 1.2, 2.4]) {
+      for (const l of [-1.05, 0, 1.05]) {
+        if (this._blocked(x + fx * a - fz * l, z + fz * a + fx * l, 0.15)) return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Clears a landing spot: AI traffic whose body is within `r` m of (x, z) is moved to a free spot
+   * further along its route (or parked), cruisers are parked. Returns how many vehicles were moved.
+   */
+  clearAround(x, z, r) {
+    let moved = 0;
+    const near = (u) => u.active && Math.hypot(u.body.position.x - x, u.body.position.z - z) < r + 2.6;
+    for (const u of this.trafficPool) {
+      if (!near(u)) continue;
+      moved++;
+      if (!this._respawn(u, { x, z }) || near(u)) this._parkUnit(u, false);
+    }
+    for (const p of this.policePool) {
+      if (!near(p)) continue;
+      moved++;
+      this._parkUnit(p, true);
+    }
+    return moved;
+  }
+
   /**
    * Nearest traffic waypoint a rescued car can be put on: dry (above the water by 0.5 m), 1.5 m
    * clear of walls, trees and other vehicles. Returns null when nothing qualifies within reach.
@@ -1368,7 +1415,10 @@ export class TrafficAndPoliceSystem {
       );
       if (taken) continue;
       const n = pts[(i + 1) % pts.length];
-      return { x, y, z, yaw: Math.atan2(-(n[1] - z), n[0] - x) };
+      const yaw = Math.atan2(-(n[1] - z), n[0] - x);
+      // The whole body, not only its centre, has to be out of every building
+      if (this.footprintBlocked(x, z, yaw)) continue;
+      return { x, y, z, yaw };
     }
     return null;
   }
@@ -1377,7 +1427,9 @@ export class TrafficAndPoliceSystem {
    * Where a teleport to (x, z) really puts the car: the nearest free right-hand lane spot, facing
    * along the lane. Falls back to a traffic waypoint, then to the asked point itself.
    */
-  snapToNearestRoadLane(x, z) {
+  snapToNearestRoadLane(x, z, { bounds = null, anchor = null } = {}) {
+    // A region with bounds (Sơn Trà) keeps the car inside them: no fallback to a street outside
+    const inside = (px, pz) => !bounds || ((bounds.minX === undefined || px > bounds.minX) && (bounds.maxZ === undefined || pz < bounds.maxZ));
     const free = (sx, sz) =>
       this.map.getElevationAt(sx, sz) > WATER_LEVEL + 0.5 &&
       this.map.getSurfaceType(sx, sz) !== 'Water' &&
@@ -1386,7 +1438,7 @@ export class TrafficAndPoliceSystem {
       ![...this.trafficPool, ...this.policePool].some(
         (u) => u.active && Math.hypot(u.body.position.x - sx, u.body.position.z - sz) < 4.6 + 1.5
       );
-    const spots = this.map.roadNetwork?.laneSpotsNear(x, z) ?? [];
+    const spots = (this.map.roadNetwork?.laneSpotsNear(x, z) ?? []).filter((s) => inside(s.x, s.z));
     // First choice: an empty lane, nothing solid and no vehicle within SPAWN_CLEAR_RADIUS of the
     // spot. Where no lane is that open, the car footprint alone has to be free.
     for (const open of [true, false]) {
@@ -1400,7 +1452,8 @@ export class TrafficAndPoliceSystem {
       }
     }
     const wp = this.nearestRescuePoint({ x, z }, 1500);
-    if (wp) return { ...wp, source: 'waypoint' };
+    if (wp && inside(wp.x, wp.z)) return { ...wp, source: 'waypoint' };
+    if (anchor) return { x: anchor.x, y: this.map.getElevationAt(anchor.x, anchor.z), z: anchor.z, yaw: anchor.yaw ?? 0, source: 'anchor' };
     return { x, y: this.map.getElevationAt(x, z), z, yaw: 0, source: 'raw' };
   }
 
@@ -1502,6 +1555,7 @@ export class TrafficAndPoliceSystem {
       const segDx = p1[0] - p0[0];
       const segDz = p1[1] - p0[1];
       const segLen = Math.hypot(segDx, segDz) || 1;
+      if (loopIdx === 6 && segLen < QL1A_TURN_LEG) continue; // never placed across the QL1A median
       const probe = { kind: u.kind, loopIdx, laneOffset: loopIdx === 6 ? (u.kind === 'moto' ? 2.4 : -1.1) : u.kind === 'moto' ? 5.0 : 2.5 };
       const laneOff = this._laneOffset(probe, p1);
       let sx = 0;
@@ -2090,6 +2144,16 @@ export class TrafficAndPoliceSystem {
       if (Math.hypot(tx - pos.x, tz - pos.z) < 11.5) {
         u.prevWpIdx = u.wpIdx;
         u.wpIdx = (u.wpIdx + u.dir + loop.length) % loop.length;
+        // QL1A: the carriageways are split by a median for their whole length, so a vehicle at the
+        // end of one does not drive across to the other; it comes back on a free stretch of road
+        if (u.loopIdx === 6) {
+          const a = loop[u.prevWpIdx];
+          const b = loop[u.wpIdx];
+          if (Math.hypot(b[0] - a[0], b[1] - a[1]) < QL1A_TURN_LEG) {
+            if (!this._respawn(u, pPos)) this._parkUnit(u, false);
+            continue;
+          }
+        }
       }
 
       let spd = u.baseSpeed;

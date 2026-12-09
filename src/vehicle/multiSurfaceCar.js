@@ -21,6 +21,7 @@ export const loadFerrariModel = () => loadCarGltf('/models/ferrari.glb');
 export const DAMAGE_CAP = 12;
 export const DAMAGE_COOLDOWN_MS = 600;
 export const DAMAGE_MIN_KMH = 12;
+export const SPAWN_IMMUNITY_S = 2.5;
 export const CSGT_CONTACT_GAP_MS = 1500;
 
 export const SURFACE_PROFILES = {
@@ -216,7 +217,7 @@ export class MultiSurfaceCar {
         const brush = e.body.mass === 0 && this.chassisBody.velocity.length() * 3.6 < DAMAGE_MIN_KMH;
         // A cruiser leaning on the car is one hit: nothing more until it has let go for CSGT_CONTACT_GAP_MS
         const leaning = e.body.isCsgt && now - (e.body.playerTouchAt ?? -Infinity) < CSGT_CONTACT_GAP_MS;
-        if (!brush && !leaning && now - this.lastDamageAt >= DAMAGE_COOLDOWN_MS) {
+        if (!brush && !leaning && !this.immune && now - this.lastDamageAt >= DAMAGE_COOLDOWN_MS) {
           this.lastDamageAt = now;
           this.lastDamage = Math.min(DAMAGE_CAP, norm * 13);
           this.health = Math.max(15, this.health - this.lastDamage);
@@ -629,8 +630,23 @@ export class MultiSurfaceCar {
     this.chassisBody.torque.set(0, 0, 0);
     this.chassisBody.aabbNeedsUpdate = true;
     this.health = 100;
-    // Wheel contacts belong to the old place; the anti-roll bar would lever on them
-    for (const w of this.vehicle.wheelInfos) w.isInContact = false;
+    // Wheel state belongs to the old place: contacts (the anti-roll bar would lever on them), spin,
+    // suspension travel and any force or brake still applied
+    for (const w of this.vehicle.wheelInfos) {
+      w.isInContact = false;
+      w.deltaRotation = 0;
+      w.suspensionLength = w.suspensionRestLength;
+      w.suspensionRelativeVelocity = 0;
+      w.suspensionForce = 0;
+      w.engineForce = 0;
+      w.brake = 0;
+      w.steering = 0;
+      w.skidInfo = 1;
+      w.sliding = false;
+    }
+    this.vehicle.currentVehicleSpeedKmHour = 0;
+    this.speedKmh = 0;
+    this.immuneUntil = this.gameTime + SPAWN_IMMUNITY_S;
     this.lastSkidPos = [null, null];
     this.airborneTime = 0;
     this.jumpType = null;
@@ -704,6 +720,11 @@ export class MultiSurfaceCar {
         this.chassisBody.applyForce(upWorld.scale(force), relPos);
       }
     }
+  }
+
+  /** True for SPAWN_IMMUNITY_S after a teleport, reset or rescue: no damage, no offence. */
+  get immune() {
+    return this.gameTime < (this.immuneUntil ?? -Infinity);
   }
 
   /** What the speedometer shows: ground speed right now, 1 unit = 1 m. */

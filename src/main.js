@@ -60,7 +60,7 @@ const streetscape = new VietnamStreetscape(mapBuilder);
 const trafficSystem = new TrafficAndPoliceSystem(mapBuilder, audio);
 const playerCar = new MultiSurfaceCar(scene, world, vehicleMaterial, (impactSpeed, hitBody) => {
   audio.playImpact(Math.min(1, impactSpeed / 22));
-  trafficSystem.onPlayerCollision(impactSpeed, hitBody);
+  if (!playerCar.immune) trafficSystem.onPlayerCollision(impactSpeed, hitBody);
 });
 
 // 3D Sky Beacon for active GPS Destination
@@ -153,7 +153,7 @@ const hud = new GpsMapAndTouchHUD({
   onFastTravelRegion: (regionId) => {
     const region = REGIONS.find((r) => r.id === regionId);
     if (!region) return;
-    teleportPlayer(region.spawn.x, region.spawn.z);
+    teleportPlayer(region.spawn.x, region.spawn.z, null, region);
     activeGpsRegion = null;
     activeGpsPath = [];
     gpsBeacon.visible = false;
@@ -177,6 +177,7 @@ const hud = new GpsMapAndTouchHUD({
 /** The one reset path, for key R and the Reset button: car back on the road, wanted level 0, dragon fire/water off, 3 s of police hold. */
 function resetPlayerCar() {
   const kind = playerCar.respawnNearestRoad();
+  trafficSystem.clearAround(playerCar.chassisBody.position.x, playerCar.chassisBody.position.z, LANDING_CLEAR_RADIUS);
   trafficSystem.startResetGuard();
   landmarks.stopDragonShows();
   hud.showBanner(kind === 'anchor' ? 'ĐÃ ĐƯA XE VỀ ĐIỂM NEO AN TOÀN' : 'ĐÃ ĐƯA XE TRỞ LẠI ĐƯỜNG GẦN NHẤT', '#38bdf8');
@@ -372,13 +373,20 @@ function simulate(rawDt, input) {
   };
 }
 
+// No AI vehicle within this many metres of where the car lands
+const LANDING_CLEAR_RADIUS = 15;
+
 /**
  * Every teleport lands here. GPS and map clicks give no heading and are snapped onto the nearest
  * free right-hand lane, facing along it; QA spots give their own heading and are used as measured.
  */
-function teleportPlayer(x, z, yaw = null) {
-  const spot = yaw === null ? trafficSystem.snapToNearestRoadLane(x, z) : { x, y: mapBuilder.getElevationAt(x, z), z, yaw, source: 'qa' };
+function teleportPlayer(x, z, yaw = null, region = null) {
+  const spot =
+    yaw === null
+      ? trafficSystem.snapToNearestRoadLane(x, z, region?.bounds ? { bounds: region.bounds, anchor: region.spawn } : {})
+      : { x, y: mapBuilder.getElevationAt(x, z), z, yaw, source: 'qa' };
   playerCar.teleportTo(spot.x, spot.y + 0.9, spot.z, spot.yaw);
+  trafficSystem.clearAround(spot.x, spot.z, LANDING_CLEAR_RADIUS);
   trafficSystem.resetPursuit();
   mapBuilder.updateChunks(playerCar.chassisBody.position);
   mapBuilder.update(0, elapsed, playerCar.chassisBody.position);
