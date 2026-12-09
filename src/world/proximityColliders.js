@@ -1,9 +1,13 @@
 import * as CANNON from 'cannon-es';
 
-const CELL = 48;
+const CELL = 36;
+const REACH = 86; // cells closer than this to the player are solid
+const MOVE = 15; // metres the player travels between refreshes
 const WALL_CELL = 16;
 const STRIDE = 9;
 const WALL_GROUP = 8;
+const VEHICLE_GROUP = 2;
+const PROP_GROUP = 4;
 
 /** Box whose two long top edges (along local X) are chamfered, so wheels and bumpers ride up a kerb. */
 function bevelledSlab(hx, hy, hz, bevel) {
@@ -108,38 +112,68 @@ export class ProximityColliders {
     return false;
   }
 
-  _bodies(cell) {
+  /** One static body per collision group in the cell, every box a shape of it. */
+  _bodies(cell, key) {
     if (cell.bodies) return cell.bodies;
-    cell.bodies = [];
+    const [ci, cj] = key.split(',').map(Number);
+    const ox = (ci + 0.5) * CELL;
+    const oz = (cj + 0.5) * CELL;
+    const byGroup = new Map();
     const b = cell.boxes;
+    const q = new CANNON.Quaternion();
+    cell.shapes = b.length / STRIDE;
     for (let i = 0; i < b.length; i += STRIDE) {
-      const body = new CANNON.Body({
-        mass: 0,
-        material: this.material,
-        collisionFilterGroup: b[i + 7],
-        collisionFilterMask: -1,
-      });
+      let body = byGroup.get(b[i + 7]);
+      if (!body) {
+        body = new CANNON.Body({
+          mass: 0,
+          type: CANNON.Body.STATIC,
+          material: this.material,
+          collisionFilterGroup: b[i + 7],
+          collisionFilterMask: VEHICLE_GROUP | PROP_GROUP,
+        });
+        body.position.set(ox, 0, oz);
+        byGroup.set(b[i + 7], body);
+      }
+      q.setFromEuler(0, b[i + 3], 0);
       body.addShape(
         b[i + 8] > 0
           ? bevelledSlab(b[i + 4], b[i + 5], b[i + 6], b[i + 8])
-          : new CANNON.Box(new CANNON.Vec3(b[i + 4], b[i + 5], b[i + 6]))
+          : new CANNON.Box(new CANNON.Vec3(b[i + 4], b[i + 5], b[i + 6])),
+        new CANNON.Vec3(b[i] - ox, b[i + 1], b[i + 2] - oz),
+        q
       );
-      body.position.set(b[i], b[i + 1], b[i + 2]);
-      body.quaternion.setFromEuler(0, b[i + 3], 0);
-      cell.bodies.push(body);
     }
+    cell.bodies = [...byGroup.values()];
     return cell.bodies;
   }
 
-  update(pos, radius = 2) {
-    if (Math.abs(pos.x - this.lastX) < 8 && Math.abs(pos.z - this.lastZ) < 8) return;
+  /** Bodies and boxes currently in the physics world. */
+  activeCounts() {
+    let bodies = 0;
+    let shapes = 0;
+    for (const cell of this.active.values()) {
+      bodies += cell.bodies.length;
+      shapes += cell.shapes;
+    }
+    return { bodies, shapes };
+  }
+
+  /** Swaps cells in and out, but only once the player has moved `MOVE` metres since the last swap. */
+  update(pos) {
+    if (Math.hypot(pos.x - this.lastX, pos.z - this.lastZ) < MOVE) return;
     this.lastX = pos.x;
     this.lastZ = pos.z;
+    const span = Math.ceil(REACH / CELL);
     const cx = Math.floor(pos.x / CELL);
     const cz = Math.floor(pos.z / CELL);
     const wanted = new Set();
-    for (let i = cx - radius; i <= cx + radius; i++) {
-      for (let j = cz - radius; j <= cz + radius; j++) wanted.add(`${i},${j}`);
+    for (let i = cx - span; i <= cx + span; i++) {
+      for (let j = cz - span; j <= cz + span; j++) {
+        const dx = Math.max(i * CELL - pos.x, 0, pos.x - (i + 1) * CELL);
+        const dz = Math.max(j * CELL - pos.z, 0, pos.z - (j + 1) * CELL);
+        if (dx * dx + dz * dz <= REACH * REACH) wanted.add(`${i},${j}`);
+      }
     }
     for (const [key, cell] of this.active) {
       if (wanted.has(key)) continue;
@@ -149,7 +183,7 @@ export class ProximityColliders {
     for (const key of wanted) {
       const cell = this.cells.get(key);
       if (!cell || this.active.has(key)) continue;
-      for (const body of this._bodies(cell)) this.world.addBody(body);
+      for (const body of this._bodies(cell, key)) this.world.addBody(body);
       this.active.set(key, cell);
     }
   }

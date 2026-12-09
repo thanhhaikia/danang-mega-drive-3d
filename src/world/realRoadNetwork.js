@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { getPbrMaps, applyWorldSpaceUv } from '../render/realism.js';
 
+import { planParkingLots, inLaybyGap } from './parkingLots.js';
 const SIGN_KINDS = {
   1: ['speed40', 'warnPed', 'noPark', 'warnCross'],
   2: ['speed50', 'noPark', 'warnPed', 'noStop', 'warnCross', 'pedCross'],
@@ -9,6 +10,7 @@ const SIGN_KINDS = {
 const KERB_H = 0.16;
 const MEDIAN_H = 0.22;
 const CELL = 48;
+export const STOP_LINE_GAP = 3.5; // m between the stop line and the zebra crossing
 const RANK = {
   trunk: 5,
   primary: 4,
@@ -69,7 +71,7 @@ class Buf {
  * zebra crossings and stop lines. Also returns where street trees, lamps and pedestrians belong.
  */
 export class RealRoadNetwork {
-  constructor(map, rawRoads) {
+  constructor(map, rawRoads, buildings = [], spawns = []) {
     this.map = map;
     this.roads = [];
     this.grid = new Map();
@@ -87,6 +89,7 @@ export class RealRoadNetwork {
     this._detectDualCarriageways();
     for (const road of this.roads) this._buildStations(road);
     for (const road of this.roads) this._emitRoad(road);
+    this.parkingLots = planParkingLots(this, buildings, spawns);
     this._buildMeshes();
   }
 
@@ -151,12 +154,12 @@ export class RealRoadNetwork {
   }
 
   /** The other road whose carriageway covers (x, z), if any. */
-  roadAt(x, z, self = null, margin = 0, minRank = 0) {
+  roadAt(x, z, self = null, margin = 0, minRank = 0, skipLinks = false) {
     const cell = this._cell(x, z);
     if (!cell) return null;
     for (const s of cell) {
       const r = s.road;
-      if (r === self || r.rank < minRank) continue;
+      if (r === self || r.rank < minRank || (skipLinks && r.isLink)) continue;
       const px = x - s.ax;
       const pz = z - s.az;
       const t = px * s.dx + pz * s.dz;
@@ -355,6 +358,10 @@ export class RealRoadNetwork {
     }
   }
 
+  sidewalkWidth(road) {
+    return SIDEWALK_W[road.rank];
+  }
+
   _disc(x, y, z, r) {
     const buf = this._buf('road', x, z);
     const N = 12;
@@ -403,8 +410,17 @@ export class RealRoadNetwork {
     let runStart = 0;
     const flush = () => {
       if (run.length >= 2 && st[run[run.length - 1]].s - st[run[0]].s > 24) {
-        const o = side * (halfW + Math.max(1.05, sw * 0.62));
-        this.walkRuns.push(run.map((k) => [st[k].x + st[k].nx * o, st[k].z + st[k].nz * o]));
+        // Walking line in the open middle: >= 0.8 m past the tree planters, >= 1 m off the house fronts
+        const planterEdge = road.rank >= 2 ? 0.62 + 0.525 : 0.45 + 0.36;
+        const wall = sw + 0.5;
+        const lo = planterEdge + 0.8;
+        const hi = wall - 1.0;
+        const centre = lo <= hi ? (lo + hi) * 0.5 : (planterEdge + wall) * 0.5;
+        const o = side * (halfW + centre);
+        const line = run.map((k) => [st[k].x + st[k].nx * o, st[k].z + st[k].nz * o]);
+        // Never zero: the two walking directions must not share one line
+        line.laneHalf = Math.min(0.38, Math.max(0.22, (hi - lo) * 0.5));
+        this.walkRuns.push(line);
       }
       if (run.length >= 2 && !road.isLink) {
         const o = side * (halfW + sw);
@@ -543,6 +559,12 @@ export class RealRoadNetwork {
   _emitShoulder(road, side) {
     const { halfW, y, st } = road;
     const keep = this._clearPieces(road, side * (halfW + 1.2), 0.3);
+    // No shoulder or guardrail across the mouth of a rest stop
+    for (let k = 0; k < keep.length; k++) {
+      const mx = (st[k].x + st[k + 1].x) / 2 + st[k].nx * side * (halfW + 1.2);
+      const mz = (st[k].z + st[k + 1].z) / 2 + st[k].nz * side * (halfW + 1.2);
+      if (inLaybyGap(mx, mz)) keep[k] = false;
+    }
     this._strip(road, 'grass', side * halfW, y - 0.02, side * (halfW + 2.6), 0.02, 'up', keep);
     const o = side * (halfW + 0.75);
     this._strip(road, 'rail', o, 0.78, side * (halfW + 0.68), 0.63, -side, keep);
@@ -562,7 +584,7 @@ export class RealRoadNetwork {
           z: b.z + b.nz * so,
           fx: -b.nz / l,
           fz: b.nx / l,
-          kind: ['speed60', 'noStop', 'warnCross'][(signSlot + (side > 0 ? 0 : 1)) % 3],
+          kind: ['speed90', 'noStop', 'warnCross'][(signSlot + (side > 0 ? 0 : 1)) % 3],
         });
       }
       for (let s = Math.ceil(a.s / 4) * 4; s < b.s; s += 4) {
@@ -572,6 +594,106 @@ export class RealRoadNetwork {
         this._buf('rail', x, z).box(x, 0.4, z, 0.07, 0.42, 0.05, a.tx, a.tz);
       }
     }
+  }
+
+  /** Direction of travel of the road under (x, z): unit tangent of its nearest segment, or null. */
+  laneDirAt(x, z, minRank = 1) {
+    const cell = this._cell(x, z);
+    if (!cell) return null;
+    for (const s of cell) {
+      const r = s.road;
+      if (r.rank < minRank) continue;
+      const px = x - s.ax;
+      const pz = z - s.az;
+      const t = px * s.dx + pz * s.dz;
+      if (t < -0.5 || t > s.len + 0.5) continue;
+      if (Math.abs(pz * s.dx - px * s.dz) < r.halfW) return { road: r, dx: s.dx, dz: s.dz };
+    }
+    return null;
+  }
+
+  /**
+   * Right-hand lane spots on the streets nearest (x, z), nearest street first. Each street is
+   * walked outwards from its closest point in `step` m steps, so the caller can take the first free spot.
+   */
+  laneSpotsNear(x, z, { reach = Infinity, step = 5, span = 80, minRank = 1, streets = 5 } = {}) {
+    const near = [];
+    for (const road of this.roads) {
+      if (road.rank < minRank || road.isLink || road.halfW < 2.6 || road.length < 14) continue;
+      let best = null;
+      for (const g of road.segs) {
+        const t = Math.max(0, Math.min(g.len, (x - g.ax) * g.dx + (z - g.az) * g.dz));
+        const d = Math.hypot(g.ax + g.dx * t - x, g.az + g.dz * t - z);
+        if (!best || d < best.d) best = { d, s: g.s0 + t };
+      }
+      if (best && best.d < reach) near.push({ road, ...best });
+    }
+    near.sort((a, b) => a.d - b.d);
+    const out = [];
+    for (const { road, s } of near.slice(0, streets)) {
+      // A one-way carriageway is driven down its middle, a two-way street right of its centre line
+      const off = road.paired ? 0 : Math.max(1.0, Math.min(road.halfW * 0.5, 2.6));
+      for (let k = 0; k * step <= span; k++) {
+        for (const sign of k ? [1, -1] : [1]) {
+          const at = s + sign * k * step;
+          if (at < 6 || at > road.length - 6) continue;
+          const p = this._pointAt(road, at);
+          out.push({ x: p.x - p.tz * off, z: p.z + p.tx * off, tx: p.tx, tz: p.tz, road, off });
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Where traffic entering each junction has to wait: `STOP_LINE_GAP` before the zebra, facing
+   * (dx, dz). `box` is the distance from the stop line to the far side of the junction.
+   */
+  stopGates() {
+    const gates = [];
+    for (const road of this.roads) {
+      for (const c of road.crossings ?? []) {
+        if (!c.entering && road.paired) continue; // one-way carriageway: nobody enters against it
+        const dir = c.entering ? 1 : -1;
+        const s = c.entering ? c.s0 - STOP_LINE_GAP : c.s1 + STOP_LINE_GAP;
+        const p = this._pointAt(road, s);
+        // The junction starts 1.5 m past the zebra; probe just inside it for the street being crossed
+        const q = this._pointAt(road, c.entering ? c.s1 + 3.5 : c.s0 - 3.5);
+        const other = this.roadAt(q.x, q.z, road, 0.3, 2);
+        const across = other ? other.halfW * 2 : 10;
+        gates.push({
+          x: p.x,
+          z: p.z,
+          dx: p.tx * dir,
+          dz: p.tz * dir,
+          halfW: road.halfW,
+          box: STOP_LINE_GAP + 3 + 1.5 + across + 1.5 + 3,
+        });
+      }
+    }
+    return gates;
+  }
+
+  /** Zebra crossings as kerb-to-kerb walking lines: ends 1 m onto each sidewalk, `tx, tz` the traffic direction. */
+  zebraCrossings() {
+    const out = [];
+    for (const road of this.roads) {
+      for (const c of road.crossings ?? []) {
+        const p = this._pointAt(road, (c.s0 + c.s1) / 2);
+        const r = road.halfW + 1;
+        out.push({
+          x0: p.x - p.nx * r,
+          z0: p.z - p.nz * r,
+          x1: p.x + p.nx * r,
+          z1: p.z + p.nz * r,
+          len: r * 2,
+          halfW: road.halfW,
+          tx: p.tx,
+          tz: p.tz,
+        });
+      }
+    }
+    return out;
   }
 
   // ---------- paint ----------
@@ -606,7 +728,7 @@ export class RealRoadNetwork {
 
   _emitPaint(road) {
     const { halfW } = road;
-    const nearCrossing = (s) => road.crossings.some((c) => s > c.s0 - 2.5 && s < c.s1 + 2.5);
+    const nearCrossing = (s) => road.crossings.some((c) => s > c.s0 - STOP_LINE_GAP - 1.5 && s < c.s1 + STOP_LINE_GAP + 1.5);
     const clear = (s, o) => {
       if (nearCrossing(s)) return false;
       const p = this._pointAt(road, s);
@@ -650,7 +772,7 @@ export class RealRoadNetwork {
         this._paintQuad(road, 'paintWhite', c.s0, c.s1, o, o + 0.45);
       }
       // Stop line for the traffic that drives into the junction (right-hand traffic)
-      const stopS = c.entering ? c.s0 - 1.3 : c.s1 + 1.0;
+      const stopS = c.entering ? c.s0 - STOP_LINE_GAP - 0.3 : c.s1 + STOP_LINE_GAP;
       if (road.paired) {
         if (c.entering) this._paintQuad(road, 'paintWhite', stopS, stopS + 0.3, -halfW + 0.4, halfW - 0.4);
       } else if (c.entering) {

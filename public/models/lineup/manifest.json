@@ -73,6 +73,16 @@
     },
     "bmw_g60": {
       "yawDeg": 180
+    },
+    "mazda_cx5": {
+      "glass": [
+        "Index_0_2"
+      ]
+    },
+    "peugeot_2008": {
+      "hideMaterials": [
+        "material"
+      ]
     }
   }
 }

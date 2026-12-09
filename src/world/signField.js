@@ -1,14 +1,17 @@
 import * as THREE from 'three';
 
 const GRID = 16;
-const NEAR = 45; // only signs this close to the player are tested for collision
-const BREAK_SPEED = 15 / 3.6; // m/s: faster than this the sign is knocked over
+const NEAR = 45; // signs counted as "near" on the QA HUD
+const TEST_RADIUS = 12; // only signs this close to the player are tested against the chassis box
+const BREAK_SPEED = 12 / 3.6; // m/s: from here up the sign is knocked over
+const LEAN_ANGLE = 0.3; // below BREAK_SPEED the post only leans out of the way and springs back
+const FULL_LOSS_SPEED = 15 / 3.6; // m/s: from here up the car loses the full 13 %
 const RESTORE_DIST = 180;
 const FALL_ANGLE = 1.42;
 
 const tileOffset = (tile) => [(tile % 4) / 4, -Math.floor(tile / 4) / 4];
 
-/** Sign face (front + grey back) on a galvanised post, built around the origin; the face is read from -Z. */
+/** Sign face (front + grey back) on a galvanised post, built around the origin; the printed face looks along -Z. */
 function signGeometry() {
   const pos = [];
   const nor = [];
@@ -42,8 +45,10 @@ function signGeometry() {
 
 /**
  * Roadside traffic signs: one InstancedMesh per cell sharing one geometry and one atlas material.
- * Signs are not rigid bodies. Those within 45 m of the player are tested against the car: above
- * 15 km/h a sign is knocked flat and the car loses a little speed; below that it blocks the car.
+ * Signs are not rigid bodies. Those within 45 m of the player are tested against the car: only those
+ * within 12 m are tested against the car's oriented box: from 12 km/h up a sign is knocked flat and
+ * the car loses 3–13 % of its speed; slower than that the post leans, shakes and springs back, and
+ * the car is never stopped.
  */
 export class SignField {
   constructor(group, cells, atlas, tiles) {
@@ -51,6 +56,8 @@ export class SignField {
     this.grid = new Map();
     this.falling = [];
     this.downed = new Set();
+    this.leaning = new Set();
+    this.clock = 0;
     this.nearCount = 0;
     this.meshes = [];
     this.onHit = null;
@@ -77,7 +84,7 @@ export class SignField {
       list.forEach((s, i) => {
         cx += s.x / list.length;
         cz += s.z / list.length;
-        const sign = { x: s.x, z: s.z, yaw: Math.atan2(s.fx, s.fz), mesh, index: i, down: false, angle: 0, fallX: 0, fallZ: 0 };
+        const sign = { x: s.x, z: s.z, yaw: Math.atan2(-s.fx, -s.fz), mesh, index: i, down: false, angle: 0, fallX: 0, fallZ: 0 };
         this.signs.push(sign);
         const key = `${Math.floor(s.x / GRID)},${Math.floor(s.z / GRID)}`;
         const bucket = this.grid.get(key);
@@ -149,49 +156,53 @@ export class SignField {
           const dz = sign.z - p.z;
           if (dx * dx + dz * dz > NEAR * NEAR) continue;
           near++;
-          if (sign.down || p.y > 2.6) continue;
+          if (sign.down || p.y > 2.6 || dx * dx + dz * dz > TEST_RADIUS * TEST_RADIUS) continue;
           const along = dx * fx + dz * fz;
           const across = -dx * fz + dz * fx;
-          const penL = halfLength + 0.06 - Math.abs(along);
-          const penW = halfWidth + 0.06 - Math.abs(across);
-          if (penL <= 0 || penW <= 0) continue;
+          if (Math.abs(along) >= halfLength + 0.06 || Math.abs(across) >= halfWidth + 0.06) continue;
 
           const speed = Math.hypot(v.x, v.z);
           if (speed >= BREAK_SPEED) {
+            this.leaning.delete(sign);
+          sign.touched = 0;
+          sign.lean = 0;
             this._knock(sign, v.x / speed, v.z / speed);
-            v.x *= 0.87;
-            v.z *= 0.87;
+            const keep = 0.97 - 0.1 * Math.min(1, speed / FULL_LOSS_SPEED);
+            v.x *= keep;
+            v.z *= keep;
             this.onHit?.(speed, true);
             continue;
           }
-          // Slow contact: the post holds. Push the car out along the shallowest axis.
-          let nx;
-          let nz;
-          let pen;
-          if (penL < penW) {
-            const s = Math.sign(along) || 1;
-            nx = fx * s;
-            nz = fz * s;
-            pen = penL;
-          } else {
-            const s = Math.sign(across) || 1;
-            nx = -fz * s;
-            nz = fx * s;
-            pen = penW;
+          // Light touch: the post gives way without holding the car
+          if (!sign.touched) {
+            const out = Math.hypot(dx, dz) || 1;
+            sign.fallX = speed > 0.2 ? v.x / speed : dx / out;
+            sign.fallZ = speed > 0.2 ? v.z / speed : dz / out;
+            v.x *= 0.97;
+            v.z *= 0.97;
+            this.leaning.add(sign);
+            this.onHit?.(speed, false);
           }
-          const into = v.x * nx + v.z * nz;
-          if (into > 0) {
-            v.x -= nx * into;
-            v.z -= nz * into;
-          }
-          p.x -= nx * Math.min(pen, 0.05);
-          p.z -= nz * Math.min(pen, 0.05);
-          this.onHit?.(speed, false);
+          sign.touched = 2;
         }
       }
     }
     this.nearCount = near;
 
+    this.clock += dt;
+    for (const sign of this.leaning) {
+      // touched counts down from 2: still under the car this frame, then released
+      sign.touched = Math.max(0, (sign.touched || 0) - 1);
+      const target = sign.touched ? LEAN_ANGLE : 0;
+      sign.lean = (sign.lean || 0) + (target - (sign.lean || 0)) * Math.min(1, dt * 9);
+      sign.angle = Math.max(0, sign.lean + Math.sin(this.clock * 38) * 0.05 * (sign.lean / LEAN_ANGLE));
+      if (!sign.touched && sign.lean < 0.01) {
+        sign.lean = 0;
+        sign.angle = 0;
+        this.leaning.delete(sign);
+      }
+      this._place(sign);
+    }
     for (let i = this.falling.length - 1; i >= 0; i--) {
       const sign = this.falling[i];
       sign.angle = Math.min(FALL_ANGLE, sign.angle + dt * 5.5);
@@ -203,6 +214,8 @@ export class SignField {
       if (Math.abs(sign.x - p.x) < RESTORE_DIST && Math.abs(sign.z - p.z) < RESTORE_DIST) continue;
       if (this.falling.includes(sign)) continue;
       sign.down = false;
+      sign.touched = 0;
+      sign.lean = 0;
       sign.angle = 0;
       this._place(sign);
       this.downed.delete(sign);

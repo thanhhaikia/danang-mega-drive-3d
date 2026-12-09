@@ -4,6 +4,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { simplifierReady, simplifyGeometry, triangleCount } from '../render/simplify.js';
 import { VN_LINEUP, BASE_CATALOG_CODES } from './vietnamLineup.js';
 
 export const CAR_BRANDS = [
@@ -52,8 +53,8 @@ export const CAR_BRANDS = [
   {
     id: 'mazda',
     brand: 'Mazda',
-    name: 'Mazda 6 Signature Sport',
-    badge: 'NHẬT BẢN • SOUL RED SEDAN',
+    name: 'Mazda 6 Signature (dáng Xiaomi SU7)',
+    badge: 'NHẬT BẢN • SEDAN HẠNG D • THÂN XE TẠM',
     url: '/models/mazda_sport.glb',
     lengthMeters: 4.86,
     refSpan: 2.88,
@@ -68,7 +69,7 @@ export const CAR_BRANDS = [
     frontHint: '3DWheel Front L',
     rearHint: '3DWheel Rear L',
     paintMatchers: ['carpaint_su7_base', 'mat_carpaint_su7_base'],
-    desc: 'Sedan thể thao KODO thanh lịch màu Đỏ Pha Lê, vào cua mượt và cân bằng hoàn hảo.',
+    desc: 'Sedan hạng D của Mazda. Thân xe tạm: model 3D là Xiaomi SU7, chưa có model Mazda 6.',
   },
   {
     id: 'kia',
@@ -106,6 +107,7 @@ export const CAR_BRANDS = [
     torque: 10800,
     nitroTorque: 17000,
     defaultColor: 0xdc2626, // Rosso Corsa
+    glassOpacity: 0.4, // open car: the driver has to show through the windscreen
     plate: '43A - 888.88',
     frontHint: 'wheel_fl',
     rearHint: 'wheel_rl',
@@ -117,7 +119,7 @@ export const CAR_BRANDS = [
     brand: 'CSGT Việt Nam',
     name: 'Xe Tuần Tra Cảnh Sát Giao Thông',
     badge: 'BỘ CÔNG AN • ĐÈN ƯU TIÊN XANH-ĐỎ',
-    url: '/models/oc_police_car.glb',
+    bodyFrom: 'mazda3', // the original police GLB is truncated and cannot be decoded
     isPoliceCruiser: true,
     lengthMeters: 4.75,
     groundOffsetY: -0.68,
@@ -128,9 +130,7 @@ export const CAR_BRANDS = [
     nitroTorque: 16800,
     defaultColor: 0xf8fafc,
     plate: '43A - 001.13',
-    frontHint: 'Headlight_L',
-    rearHint: 'Fuel_Flap',
-    paintMatchers: ['paint_police'],
+    paintMatchers: [],
     desc: 'Xe tuần tra CSGT sơn trắng chuẩn Bộ Công An, tem sườn phản quang xanh-đỏ & thanh đèn LED chớp kép.',
   },
   {
@@ -295,6 +295,8 @@ export async function loadCarModelForSpec(spec) {
       yawDeg: o.yawDeg || 0,
       paintMatchers: o.paint || spec.paintMatchers || [],
       hideMeshes: o.hide,
+      hideMaterials: o.hideMaterials,
+      glassMaterials: o.glass,
     };
     try {
       return { gltf: await loadCarGltf(own.url), spec: own };
@@ -317,7 +319,7 @@ export function loadCarGltf(url) {
           url,
           (gltf) => {
             stripEmbeddedLights(gltf.scene);
-            resolve(gltf);
+            simplifierReady.then(() => resolve(gltf));
           },
           undefined,
           reject
@@ -375,17 +377,123 @@ function prepareForMerge(geo, matrix, needsColor) {
   return g;
 }
 
+const lodGeometryCache = new Map();
+
+/** Triangle budgets of an AI car: per-material meshes up close, one flat-coloured mesh beyond. */
+export const AI_CAR_LOD = { nearTris: 70000, nearError: 0.006, farTris: 4000, farError: 0.05 };
+// CSGT cruisers arrive several at a time right next to the player: a tighter near budget
+export const POLICE_CAR_LOD = { nearTris: 26000, nearError: 0.012, farTris: 4000, farError: 0.05 };
+
+const farLodMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.42, metalness: 0.25 });
+const averageColourCache = new WeakMap();
+
+/** The colour a material shows from a distance: its tint times the mean of its texture. */
+function averageColour(material) {
+  const out = (material.color || new THREE.Color(0x808080)).clone();
+  if (material.transparent && material.opacity < 0.9) return out.multiplyScalar(0.25); // glass reads dark
+  const image = material.map?.image;
+  if (!image || !image.width) return out;
+  let mean = averageColourCache.get(image);
+  if (!mean) {
+    mean = new THREE.Color(1, 1, 1);
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 8;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(image, 0, 0, 8, 8);
+      const px = ctx.getImageData(0, 0, 8, 8).data;
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      for (let i = 0; i < px.length; i += 4) {
+        r += px[i];
+        g += px[i + 1];
+        b += px[i + 2];
+      }
+      mean.setRGB(r / 16320, g / 16320, b / 16320, THREE.SRGBColorSpace);
+    } catch {
+      // Texture cannot be read back (cross-origin or compressed): keep the tint alone
+    }
+    averageColourCache.set(image, mean);
+  }
+  return out.multiply(mean);
+}
+
+/** Position + normal copy of `geo` (index kept) painted one colour. */
+function flatColoured(geo, colour) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', geo.attributes.position);
+  g.setAttribute('normal', geo.attributes.normal);
+  const count = geo.attributes.position.count;
+  const arr = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    arr[i * 3] = colour.r;
+    arr[i * 3 + 1] = colour.g;
+    arr[i * 3 + 2] = colour.b;
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+  g.setIndex(geo.index);
+  return g;
+}
+
 /**
  * Collapses a normalized car (often 200-1200 Sketchfab sub-meshes) into one mesh per material.
- * Geometry is cached per `cacheKey` so every AI clone shares GPU buffers; drops draw calls ~50x.
- * Only for AI traffic/police (the player car keeps its node hierarchy for wheel lookups).
+ * Geometry is cached per `cacheKey` so every clone shares GPU buffers; drops draw calls ~50x.
+ * With `lodBudget` (AI cars) it also builds the lighter near and far versions.
  */
-export function optimizeCarHolder(built, cacheKey) {
+// Plain untextured trim (dozens of materials per car) is drawn with three shared vertex-coloured
+// materials instead of one draw call per source material
+const FLAT_MATERIALS = {
+  metal: new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.9, roughness: 0.3 }),
+  gloss: new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.2, roughness: 0.25 }),
+  matte: new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.1, roughness: 0.65 }),
+};
+
+function flatClass(m) {
+  if (!m.isMeshStandardMaterial || m.transparent || m.alphaTest > 0) return null;
+  if (LOOK_MAPS.some((k) => m[k])) return null;
+  if (m.emissive && m.emissive.getHex() !== 0 && m.emissiveIntensity > 0) return null;
+  if ((m.transmission ?? 0) > 0) return null;
+  return `${m.metalness > 0.6 ? 'metal' : m.roughness < 0.35 ? 'gloss' : 'matte'}${m.side === THREE.DoubleSide ? '2' : ''}`;
+}
+
+function flatMaterial(cls) {
+  if (!FLAT_MATERIALS[cls]) {
+    FLAT_MATERIALS[cls] = FLAT_MATERIALS[cls.slice(0, -1)].clone();
+    FLAT_MATERIALS[cls].side = THREE.DoubleSide;
+  }
+  return FLAT_MATERIALS[cls];
+}
+
+const LOOK_MAPS = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'alphaMap', 'aoMap'];
+
+/** Materials that render the same share one key, so a car with 80 near-identical trim materials is a handful of draw calls. */
+function materialLookKey(m) {
+  return [
+    m.type,
+    m.color?.getHexString(),
+    m.emissive?.getHexString(),
+    m.emissiveIntensity,
+    Math.round((m.roughness ?? 0) * 20),
+    Math.round((m.metalness ?? 0) * 20),
+    m.transparent ? m.opacity.toFixed(2) : 1,
+    m.alphaTest,
+    m.side,
+    m.vertexColors ? 'vc' : '',
+    m.transmission ?? 0,
+    m.clearcoat ?? 0,
+    ...LOOK_MAPS.map((k) => m[k]?.source?.uuid ?? ''),
+  ].join('|');
+}
+
+export function optimizeCarHolder(built, cacheKey, lodBudget = null) {
   const { holder, paintMaterials } = built;
   holder.updateMatrixWorld(true);
   const inv = holder.matrixWorld.clone().invert();
   const buckets = new Map();
   const keep = [];
+  const shell = new THREE.Box3().setFromObject(holder);
+  const box = new THREE.Box3();
   holder.traverse((o) => {
     if (!o.isMesh || o.isSkinnedMesh) return;
     if (!o.visible || Array.isArray(o.material)) {
@@ -394,8 +502,15 @@ export function optimizeCarHolder(built, cacheKey) {
     }
     const m = o.material;
     const paintIdx = paintMaterials.indexOf(m);
-    const key = paintIdx >= 0 ? `paint:${m.name}` : m.uuid;
-    if (!buckets.has(key)) buckets.set(key, { material: m, meshes: [] });
+    // Glass and trim materials are rebuilt per instance: their merge key names the source material
+    // Cabin parts (seats, dashboard, steering wheel) go in their own meshes so they can be
+    // switched off once the car is too far away for them to show through the glass
+    const cabin = paintIdx < 0 && !m.transparent && isInsideCabin(o, shell, box);
+    const flat = paintIdx < 0 ? flatClass(m) : null;
+    const key =
+      (paintIdx >= 0 ? `paint:${m.name}` : flat ? `flat:${flat}` : (m.userData.mergeKey ?? materialLookKey(m))) +
+      (cabin ? '|cabin' : '');
+    if (!buckets.has(key)) buckets.set(key, { material: flat ? flatMaterial(flat) : m, meshes: [], cabin, flat: !!flat });
     buckets.get(key).meshes.push(o);
   });
 
@@ -406,7 +521,17 @@ export function optimizeCarHolder(built, cacheKey) {
     for (const [key, b] of buckets) {
       const geos = b.meshes.map((o) => {
         rel.multiplyMatrices(inv, o.matrixWorld);
-        return prepareForMerge(o.geometry, rel, !!b.material.vertexColors);
+        const g = prepareForMerge(o.geometry, rel, !!b.material.vertexColors);
+        if (b.flat) {
+          const c = o.material.color;
+          const col = g.attributes.color;
+          const tinted = o.material.vertexColors && o.geometry.attributes.color?.itemSize === 3;
+          for (let i = 0; i < col.count; i++) {
+            if (tinted) col.setXYZ(i, col.getX(i) * c.r, col.getY(i) * c.g, col.getZ(i) * c.b);
+            else col.setXYZ(i, c.r, c.g, c.b);
+          }
+        }
+        return g;
       });
       const merged = mergeGeometries(geos, false);
       geos.forEach((g) => g.dispose());
@@ -418,17 +543,59 @@ export function optimizeCarHolder(built, cacheKey) {
     mergedGeometryCache.set(cacheKey, cached);
   }
 
+  // AI cars: a lighter copy of the per-material meshes for close range, and one vertex-coloured
+  // mesh (a single draw call) for everything further away
+  const lodKey = `${cacheKey}|${paintMaterials.map((m) => m.color.getHexString()).join()}`;
+  let lod = lodGeometryCache.get(lodKey);
+  if (lodBudget && !lod) {
+    let total = 0;
+    for (const geo of cached.values()) total += triangleCount(geo);
+    const keepNear = Math.min(1, lodBudget.nearTris / total);
+    const keepFar = Math.min(1, lodBudget.farTris / total);
+    const near = new Map();
+    const farParts = [];
+    for (const [key, geo] of cached) {
+      let nearGeo = geo;
+      if (keepNear < 1) {
+        const want = triangleCount(geo) * keepNear;
+        nearGeo = simplifyGeometry(geo, want, lodBudget.nearError);
+        // Models made of unwelded triangles do not collapse edge by edge: weld their vertices first
+        if (triangleCount(nearGeo) > want * 1.5) nearGeo = simplifyGeometry(geo, want, lodBudget.nearError, false, true);
+        if (triangleCount(nearGeo) > want * 1.5) nearGeo = simplifyGeometry(geo, want, lodBudget.nearError, true);
+      }
+      near.set(key, nearGeo);
+      const material = buckets.get(key)?.material;
+      if (!material || key.endsWith('|cabin')) continue;
+      const light = simplifyGeometry(geo, triangleCount(geo) * keepFar, lodBudget.farError, true);
+      if (buckets.get(key).flat && light.attributes.color) {
+        // Already vertex-coloured: keep each part's own colour
+        const g = new THREE.BufferGeometry();
+        for (const name of ['position', 'normal', 'color']) g.setAttribute(name, light.attributes[name]);
+        g.setIndex(light.index);
+        farParts.push(g);
+      } else farParts.push(flatColoured(light, averageColour(material)));
+    }
+    const far = farParts.length ? mergeGeometries(farParts, false) : null;
+    farParts.forEach((g) => g.dispose());
+    far?.computeBoundingSphere();
+    lod = { near, far };
+    lodGeometryCache.set(lodKey, lod);
+  }
+  if (!lodBudget) lod = null;
+
   const optimized = new THREE.Group();
+  const cabinMeshes = [];
   for (const [key, b] of buckets) {
     const geo = cached.get(key);
     if (!geo) {
       b.meshes.forEach((o) => keep.push(o));
       continue;
     }
-    const mesh = new THREE.Mesh(geo, b.material);
+    const mesh = new THREE.Mesh(lod ? lod.near.get(key) : geo, b.material);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     optimized.add(mesh);
+    if (b.cabin) cabinMeshes.push(mesh);
   }
   const rel = new THREE.Matrix4();
   for (const o of keep) {
@@ -440,7 +607,36 @@ export function optimizeCarHolder(built, cacheKey) {
   }
   const out = new THREE.Group();
   out.add(optimized);
+  out.userData.cabinMeshes = cabinMeshes;
+  out.userData.nearGroup = optimized;
+  if (lod?.far) {
+    const farMesh = new THREE.Mesh(lod.far, farLodMaterial);
+    farMesh.castShadow = true;
+    farMesh.visible = false;
+    out.add(farMesh);
+    out.userData.farMesh = farMesh;
+  }
   return { ...built, holder: out };
+}
+
+const FOREIGN_PLATE = /(^|[^a-z])plates?([^a-z]|$)|licen[sc]e|manufacturerplate|platebolts/i;
+const LAMP_GLASS = /light|lamp|head|tail|brake|projector|(^|[_ ])red|(^|[_ ])[lrd]_glass|emis/i;
+const CABIN_TRIM = /seat|interior|leather|alcntr|alcantara|fabric|carpet|dash|_int\d*(_|$)/i;
+
+/** True when the mesh lies wholly inside the passenger cell of a car whose bounds are `shell` (+X forward). */
+function isInsideCabin(mesh, shell, box) {
+  box.setFromObject(mesh);
+  const sx = shell.max.x - shell.min.x;
+  const sy = shell.max.y - shell.min.y;
+  const sz = shell.max.z - shell.min.z;
+  return (
+    box.min.x > shell.min.x + sx * 0.2 &&
+    box.max.x < shell.max.x - sx * 0.22 &&
+    box.min.z > shell.min.z + sz * 0.1 &&
+    box.max.z < shell.max.z - sz * 0.1 &&
+    box.min.y > shell.min.y + sy * 0.22 &&
+    box.max.y < shell.max.y - sy * 0.04
+  );
 }
 
 /**
@@ -534,16 +730,100 @@ export function buildNormalizedCarInstance(gltf, spec) {
   const paintMaterials = [];
   const finalSize = carBox.getSize(new THREE.Vector3());
 
+  const glassOpacity = spec.glassOpacity ?? 0.64;
+  const restyled = new Map();
+  let trimOnly = null;
+  // Materials that mostly cover seats/interior trim are darkened wherever they appear (door cards, dashboard)
+  const trimTris = new Map();
+  normalizedHolder.updateMatrixWorld(true);
+  const shellBox = new THREE.Box3().setFromObject(normalizedHolder);
+  const probeBox = new THREE.Box3();
+  const cabinMeshes = new Set();
+  rootClone.traverse((child) => {
+    if (!child.isMesh || Array.isArray(child.material) || !child.material) return;
+    const m = child.material;
+    const tris = (child.geometry.index ? child.geometry.index.count : child.geometry.attributes.position.count) / 3;
+    const t = trimTris.get(m) || trimTris.set(m, [0, 0]).get(m);
+    t[0] += tris;
+    const inCabin = !m.transparent && !(m.transmission > 0) && isInsideCabin(child, shellBox, probeBox);
+    if (inCabin) cabinMeshes.add(child);
+    if (inCabin || CABIN_TRIM.test(child.name) || CABIN_TRIM.test(m.name || '')) t[1] += tris;
+  });
+  const cabinMaterials = new Set([...trimTris].filter(([, t]) => t[1] > t[0] * 0.5).map(([m]) => m));
   rootClone.traverse((child) => {
     if (!child.isMesh) return;
     child.castShadow = true;
     child.receiveShadow = true;
 
     const mats = Array.isArray(child.material) ? child.material : [child.material];
+    // Number plates modelled on the source car (Texas, Philippine, dealer plates) make way for ours
+    if (
+      FOREIGN_PLATE.test(child.name) ||
+      mats.some((m) => m && (FOREIGN_PLATE.test(m.name || '') || spec.hideMaterials?.includes(m.name)))
+    ) {
+      child.visible = false;
+      return;
+    }
     const clonedMats = mats.map((m) => {
       if (!m) return m;
       const matName = (m.name || '').toLowerCase();
       const meshName = (child.name || '').toLowerCase();
+      if (spec.glassMaterials?.includes(m.name)) {
+        // Windows and lamps share one texture whose alpha is the glass: smoke the clear parts,
+        // leave the lamps as painted
+        if (!restyled.has(m)) {
+          const glass = m.clone();
+          glass.transparent = true;
+          glass.depthWrite = false;
+          glass.roughness = 0.1;
+          glass.onBeforeCompile = (shader) => {
+            shader.fragmentShader = shader.fragmentShader.replace(
+              '#include <map_fragment>',
+              `#include <map_fragment>
+              diffuseColor.rgb = mix(vec3(0.04, 0.05, 0.07), diffuseColor.rgb, diffuseColor.a);
+              diffuseColor.a = max(diffuseColor.a, ${glassOpacity.toFixed(2)});`
+            );
+          };
+          glass.customProgramCacheKey = () => 'smoked-atlas-glass';
+          glass.userData.mergeKey = `${m.uuid}|smoked`;
+          restyled.set(m, glass);
+        }
+        return restyled.get(m);
+      }
+      // Some exports mark glass opaque and only keep its alpha: go by the name there
+      const seeThrough = (m.opacity < 0.9 && (m.transparent || /glass|window|windshield/i.test(matName))) || m.transmission > 0;
+      if (seeThrough && !LAMP_GLASS.test(matName) && !LAMP_GLASS.test(meshName)) {
+        // Smoked window glass: hides most of the cabin and costs no transmission pass
+        if (!restyled.has(m)) {
+          const tint = new THREE.MeshStandardMaterial({
+            color: 0x0a0d12,
+            roughness: 0.08,
+            metalness: 0.6,
+            transparent: true,
+            opacity: glassOpacity,
+            depthWrite: false,
+          });
+          tint.name = m.name;
+          tint.userData.mergeKey = `${m.uuid}|tint`;
+          restyled.set(m, tint);
+        }
+        return restyled.get(m);
+      }
+      const trimNamed = cabinMeshes.has(child) || CABIN_TRIM.test(matName) || CABIN_TRIM.test(meshName);
+      if (trimNamed || cabinMaterials.has(m)) {
+        // Cream and red leather read as glowing blobs through the glass: charcoal instead.
+        // A material mostly used on other parts (chrome, wheels) is only darkened on the trim itself
+        const shared = cabinMaterials.has(m) ? restyled : (trimOnly ??= new Map());
+        if (!shared.has(m)) {
+          const dark = m.clone();
+          const lum = dark.color.r * 0.3 + dark.color.g * 0.59 + dark.color.b * 0.11;
+          if (lum > 0.035) dark.color.multiplyScalar(0.035 / lum);
+          if (dark.emissive) dark.emissive.setScalar(0);
+          dark.userData.mergeKey = `${m.uuid}|${shared === restyled ? 'dark' : 'trim'}`;
+          shared.set(m, dark);
+        }
+        return shared.get(m);
+      }
       const isPaint =
         spec.paintMatchers.some((pm) => matName.includes(pm)) ||
         (spec.id === 'ferrari' && meshName === 'body');

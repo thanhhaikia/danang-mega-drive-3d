@@ -1,9 +1,13 @@
+import { ditherFade } from '../render/ditherFade.js';
+import { inRestStop } from './parkingLots.js';
 import * as THREE from 'three';
 import { RealStreetFurniture } from './realStreetFurniture.js';
 import { getPbrMaps, applyWorldSpaceUv } from '../render/realism.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { COLLISION_GROUPS, createNeonSignTexture } from './mergedMapBuilder.js';
 import { loadCarGltf } from '../vehicle/carCatalog.js';
+import { mergeStaticMeshes } from '../render/staticMerge.js';
+import { simplifyGeometry, triangleCount } from '../render/simplify.js';
 
 function createCloudySkyTexture() {
   const w = 1024;
@@ -349,22 +353,36 @@ export class VietnamStreetscape {
     this.skyDome = null;
     this.hasHdriSky = false;
     this.treeCells = [];
+    this.pedDrawDistance = 110;
+    this.pedDrawLimit = 14;
     this.trafficLights = [];
     this.pedestrians = [];
     this.glowTex = createLightGlowTexture();
 
     this._buildSkyDome();
-    this._buildAvenueMarkingsMediansAndLamps();
-    this._buildTrafficLightsAtIntersections();
-    this._buildLushRoadsideTreesAndPoles();
-    this._buildVietnameseShophousesAndQL1AScene();
-    this._buildHighwayDirectionSignsAndCrosswalks();
+    this._mergeBuilt(() => {
+      this._buildAvenueMarkingsMediansAndLamps();
+      this._buildTrafficLightsAtIntersections();
+      this._buildLushRoadsideTreesAndPoles();
+      this._buildVietnameseShophousesAndQL1AScene();
+      this._buildHighwayDirectionSignsAndCrosswalks();
+    });
     this._buildAnimatedPedestrians();
     mapBuilder.onRoadNetwork((net) => {
-      this.furniture = new RealStreetFurniture(this, net);
-      this._buildDirectionBoards(net);
+      this._mergeBuilt(() => {
+        this.furniture = new RealStreetFurniture(this, net);
+        this._buildDirectionBoards(net);
+      });
       this._adoptSidewalkPaths(net.walkRuns);
+      this._adoptZebraPaths(net.zebraCrossings());
     });
+  }
+
+  /** Runs `build`, then folds the static meshes it added to the group into one mesh per material per cell. */
+  _mergeBuilt(build) {
+    const before = new Set(this.group.children);
+    build();
+    mergeStaticMeshes(this.group.children.filter((c) => !before.has(c)), this.group);
   }
 
   _buildSkyDome() {
@@ -414,6 +432,20 @@ export class VietnamStreetscape {
    *  - Live 2-digit 7-segment LED Countdown Timer ("Đồng hồ đếm ngược giây 16..01")
    *  - Lower pole-mounted repeater signal for motorcyclists + additive LED bloom sprite!
    */
+  /**
+   * Signal shown to traffic heading (dx, dz) at (x, z): 'G', 'Y' or 'R'; null where no light stands
+   * within 45 m. The heads face the main street; the cross street gets the opposite phase.
+   */
+  signalFor(x, z, dx, dz, elapsed) {
+    for (const tl of this.trafficLights) {
+      if (Math.abs(tl.x - x) > 45 || Math.abs(tl.z - z) > 45) continue;
+      const t = (elapsed + tl.phaseOffset) % 34;
+      if (Math.abs(dx * tl.axisX + dz * tl.axisZ) > 0.7) return t < 16 ? 'G' : t < 19 ? 'Y' : 'R';
+      return t < 20 ? 'R' : t < 31 ? 'G' : 'Y';
+    }
+    return null;
+  }
+
   _buildTrafficLightsAtIntersections() {
     const spots = [
       // Cầu Rồng West Roundabout (right ahead of default spawn!)
@@ -426,9 +458,7 @@ export class VietnamStreetscape {
       { x: -335, z: -1202, yaw: 0.13, phase: 6 },
       // Mỹ Khê Beach Junction (Võ Văn Kiệt – Võ Nguyên Giáp)
       { x: 1852, z: -105, yaw: 0, phase: 18 },
-      // QL1A Núi Thành Junction (near Nhà nghỉ Thanh Thảo!)
-      { x: -1222, z: 1865.2, yaw: Math.PI, phase: 4 },
-      { x: -1222, z: 1834.8, yaw: 0, phase: 4 },
+      // None on QL1A: open country road, traffic keeps moving
     ];
 
     const galvSteelMat = new THREE.MeshStandardMaterial({
@@ -562,6 +592,10 @@ export class VietnamStreetscape {
         cdTex,
         lastSecondKey: '',
         phaseOffset: s.phase,
+        x: s.x,
+        z: s.z,
+        axisX: Math.cos(s.yaw),
+        axisZ: -Math.sin(s.yaw),
       });
     });
   }
@@ -578,7 +612,7 @@ export class VietnamStreetscape {
 
     const treeCoords = [];
     for (let x = -1500; x <= -280; x += 34) {
-      treeCoords.push([x, 1830.5, 1.12], [x + 15, 1869.5, 1.04]);
+      for (const t of [[x, 1830.5, 1.12], [x + 15, 1869.5, 1.04]]) if (!inRestStop(t[0], t[1])) treeCoords.push(t);
     }
 
     // Lightweight fallback trees (hidden automatically the instant real 3D /models/banyan_tree.glb loads!)
@@ -625,15 +659,19 @@ export class VietnamStreetscape {
         const rawH = Math.max(0.1, geo.boundingBox.max.y - minY);
         geo.translate(0, -minY, 0);
 
-        // Split into ~300 m cells so frustum + distance culling skip far trees (was one 3M-tri draw)
+        // 80 m cells: the cells around the player draw the detailed tree, the rest a light one
+        const lodGeometries = [simplifyGeometry(geo, 6000, 0.02), simplifyGeometry(geo, 1100, 0.2)];
         const cells = new Map();
         treeCoords.forEach((tc, idx) => {
-          const key = `${Math.floor(tc[0] / 300)},${Math.floor(tc[1] / 300)}`;
+          const key = `${Math.floor(tc[0] / 80)},${Math.floor(tc[1] / 80)}`;
           if (!cells.has(key)) cells.set(key, []);
           cells.get(key).push([tc, idx]);
         });
         for (const list of cells.values()) {
-          const inst = new THREE.InstancedMesh(geo, banyanMesh.material, list.length);
+          const inst = new THREE.InstancedMesh(lodGeometries[1], banyanMesh.material, list.length);
+          inst.userData.lodGeometries = lodGeometries;
+          inst.userData.lodDist = 75;
+          inst.userData.range = 420;
           inst.castShadow = true;
           inst.receiveShadow = true;
           let cx = 0;
@@ -689,34 +727,13 @@ export class VietnamStreetscape {
     }
 
     // Concrete Utility Poles + Overhead Electric Wires + QCVN 41 Vietnamese Road Signs
-    const warnMat = new THREE.MeshBasicMaterial({
-      map: createVietnamRoadSignTexture('warning'),
-      transparent: true,
-      side: THREE.DoubleSide,
-    });
-    const speed60Mat = new THREE.MeshBasicMaterial({
-      map: createVietnamRoadSignTexture('speed', '60'),
-      transparent: true,
-      side: THREE.DoubleSide,
-    });
-    const speed50Mat = new THREE.MeshBasicMaterial({
-      map: createVietnamRoadSignTexture('speed', '50'),
-      transparent: true,
-      side: THREE.DoubleSide,
-    });
-    const noParkMat = new THREE.MeshBasicMaterial({
-      map: createVietnamRoadSignTexture('no_parking'),
-      transparent: true,
-      side: THREE.DoubleSide,
-    });
-    const signMats = [warnMat, speed60Mat, noParkMat, speed50Mat];
-
+    // Traffic signs along QL1A come from the road network (SignField): face, grey back and post
     for (const [xStart, xEnd, zLine] of [
       [-1480, -300, 1866.5],
     ]) {
       let prevTop = null;
-      let idx = 0;
       for (let px = xStart; px <= xEnd; px += 52) {
+        if (inRestStop(px, zLine)) continue;
         const pole = new THREE.Mesh(new THREE.BoxGeometry(0.24, 8.2, 0.24), utilPoleMat);
         pole.position.set(px, 4.1, zLine);
         const crossArm = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 1.8), utilPoleMat);
@@ -733,15 +750,6 @@ export class VietnamStreetscape {
         }
         prevTop = currTop;
 
-        if (idx % 2 === 0) {
-          const post = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.048, 2.5, 6), utilPoleMat);
-          post.position.set(px + 3.5, 1.25, zLine - 1.6);
-          const board = new THREE.Mesh(new THREE.PlaneGeometry(0.96, 0.96), signMats[(idx >> 1) % signMats.length]);
-          board.position.set(px + 3.5, 2.42, zLine - 1.6);
-          board.rotation.y = -Math.PI / 2;
-          this.group.add(post, board);
-        }
-        idx++;
       }
     }
   }
@@ -802,6 +810,11 @@ export class VietnamStreetscape {
     );
     ttSign.position.set(-8, 3.2, -8.3);
     ttGroup.add(ttSign);
+    for (const lx of [-11.6, -4.4]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.12, 2.15, 0.12), plasterGray);
+      leg.position.set(lx, 1.075, -8.3);
+      ttGroup.add(leg);
+    }
     this.group.add(ttGroup);
     this.map.addStaticBox(-1285, 3.8, 1878, 12, 3.8, 5, COLLISION_GROUPS.WALL);
 
@@ -844,7 +857,7 @@ export class VietnamStreetscape {
       } else {
         const tank = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.65, 1.8, 10), metalTankMat);
         tank.rotation.z = Math.PI / 2;
-        tank.position.set(hx + 1.2, hh + 0.9, hz + 1.5);
+        tank.position.set(hx + 1.2, hh + 0.61, hz + 1.5);
         this.group.add(tank);
       }
 
@@ -856,7 +869,7 @@ export class VietnamStreetscape {
             side: THREE.DoubleSide,
           })
         );
-        sign.position.set(hx, 3.2, hz - hd * 0.5 - 0.2);
+        sign.position.set(hx, 3.2, hz - hd * 0.5 - 0.025);
         this.group.add(sign);
       }
     }
@@ -921,8 +934,10 @@ export class VietnamStreetscape {
     const stripeMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
     const pedSignMat = new THREE.MeshBasicMaterial({
       map: createVietnamRoadSignTexture('ped_cross'),
-      side: THREE.DoubleSide,
     });
+    // A sign is a 3 cm plate: printed face, bare grey metal behind and on the edges
+    const signBackMat = new THREE.MeshStandardMaterial({ color: 0x8f969c, roughness: 0.6, metalness: 0.3 });
+    const pedSignMats = [signBackMat, signBackMat, signBackMat, signBackMat, pedSignMat, signBackMat];
 
     const dirBoards = [
       {
@@ -990,8 +1005,6 @@ export class VietnamStreetscape {
       { x: -376, z: 9, widthZ: 24, yaw: 0 },
       { x: 454, z: -20, widthZ: 24, yaw: 0 },
       { x: -338, z: -1190, widthZ: 20, yaw: 0.12 },
-      { x: 1856, z: -92, widthZ: 22, yaw: 0 },
-      { x: -1224, z: 1850, widthZ: 24, yaw: 0 },
     ];
 
     for (const cw of crosswalks) {
@@ -1017,9 +1030,9 @@ export class VietnamStreetscape {
       for (const side of [-1, 1]) {
         const post = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 2.4, 6), steelMat);
         post.position.set(-2.2 * side, 1.2, side * (cw.widthZ * 0.5 + 1.4));
-        const sign = new THREE.Mesh(new THREE.PlaneGeometry(0.78, 0.78), pedSignMat);
+        const sign = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.78, 0.03), pedSignMats);
         sign.position.set(-2.2 * side, 2.25, side * (cw.widthZ * 0.5 + 1.4));
-        sign.rotation.y = Math.PI / 2;
+        sign.rotation.y = (-side * Math.PI) / 2; // read by the traffic driving up on this side
         cwg.add(post, sign);
       }
       this.group.add(cwg);
@@ -1035,7 +1048,6 @@ export class VietnamStreetscape {
     const pantsPalette = [0x1e293b, 0x0f172a, 0x334155, 0x1e3a5f, 0x44403c];
     const skinMat = new THREE.MeshStandardMaterial({ color: 0xe5b89b, roughness: 0.68 });
     const hairMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.88 });
-    const nonLaMat = new THREE.MeshStandardMaterial({ color: 0xfde68a, roughness: 0.72, side: THREE.DoubleSide });
 
     const paths = [
       { x0: -510, z0: 27.5, x1: -374, z1: 23.5, count: 6 },
@@ -1071,11 +1083,7 @@ export class VietnamStreetscape {
         head.position.y = 1.48;
         fallbackBody.add(torso, head);
 
-        if (idx % 4 === 1) {
-          const nonLa = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.15, 12), nonLaMat);
-          nonLa.position.y = 1.60;
-          fallbackBody.add(nonLa);
-        } else {
+        {
           const hair = new THREE.Mesh(
             new THREE.SphereGeometry(0.102, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.56),
             hairMat
@@ -1128,7 +1136,6 @@ export class VietnamStreetscape {
           dir,
           speed,
           phase: idx * 1.37,
-          wearsNonLa: idx % 7 === 2,
         });
         idx++;
       }
@@ -1157,6 +1164,10 @@ export class VietnamStreetscape {
             if (Math.hypot(fwd.x, fwd.z) > 0.005) yawFix = -Math.atan2(-fwd.z, fwd.x);
           }
           const height = new THREE.Box3().setFromObject(scene).getSize(new THREE.Vector3()).y || 1.75;
+          // Walkers are never seen from closer than the kerb: a third of the triangles is enough
+          scene.traverse((o) => {
+            if (o.isMesh) o.geometry = simplifyGeometry(o.geometry, triangleCount(o.geometry) * 0.34, 0.01);
+          });
           return { scene, clip, yawFix, height, woman: name.startsWith('woman') };
         });
 
@@ -1180,20 +1191,6 @@ export class VietnamStreetscape {
           ped.fallbackBody.visible = false;
           ped.ready = true;
 
-          if (ped.wearsNonLa) {
-            // Worn on the head bone so the hat follows the walk cycle instead of hovering
-            const head = clonedChar.getObjectByName('Bip01_Head');
-            if (head) {
-              ped.root.updateMatrixWorld(true);
-              const nonLa = new THREE.Mesh(new THREE.ConeGeometry(0.25, 0.13, 14), nonLaMat);
-              const crown = head.getWorldPosition(new THREE.Vector3());
-              nonLa.position.set(crown.x, ped.root.position.y + humanHeight - 0.02, crown.z);
-              this.scene.add(nonLa);
-              nonLa.updateMatrixWorld(true);
-              head.attach(nonLa);
-            }
-          }
-
           const mixer = new THREE.AnimationMixer(clonedChar);
           const action = mixer.clipAction(tpl.clip);
           action.timeScale = ped.speed * 0.72;
@@ -1203,6 +1200,17 @@ export class VietnamStreetscape {
         }
       })
       .catch((err) => console.warn('Pedestrian models failed to load', err));
+  }
+
+  /** Conical hats (nón lá) on any pedestrian; must stay 0. */
+  countPedestrianConicalHats() {
+    let hats = 0;
+    for (const ped of this.pedestrians) {
+      ped.root.traverse((o) => {
+        if (o.isMesh && (o.geometry.type === 'ConeGeometry' || /non.?la|conical/i.test(o.name))) hats++;
+      });
+    }
+    return hats;
   }
 
   /** Straight stretches of real sidewalk; city pedestrians are pooled onto the ones near the player. */
@@ -1225,7 +1233,7 @@ export class VietnamStreetscape {
           j++;
         }
         const len = Math.hypot(run[j][0] - run[i][0], run[j][1] - run[i][1]);
-        if (len > 28) this.pedPaths.push({ x0: run[i][0], z0: run[i][1], x1: run[j][0], z1: run[j][1], len });
+        if (len > 28) this.pedPaths.push({ x0: run[i][0], z0: run[i][1], x1: run[j][0], z1: run[j][1], len , laneHalf: run.laneHalf ?? 0.38 });
         i = j;
       }
     }
@@ -1237,6 +1245,35 @@ export class VietnamStreetscape {
     }
   }
 
+  /**
+   * Zebra crossings under a traffic light join the walking pool. A walker on one waits on the kerb
+   * and steps off only while the traffic it crosses has red for the whole way over.
+   */
+  _adoptZebraPaths(zebras) {
+    for (const z of zebras) {
+      const mx = (z.x0 + z.x1) / 2;
+      const mz = (z.z0 + z.z1) / 2;
+      if (this.signalFor(mx, mz, z.tx, z.tz, 0) === null) continue;
+      // Both kerb ends must be off every through carriageway, or walkers would wait in a crossing
+      // street's lane. Slip roads are not checked: at the big junctions they hug every corner.
+      const net = this.map.roadNetwork;
+      if (net.roadAt(z.x0, z.z0, null, 0, 0, true) || net.roadAt(z.x1, z.z1, null, 0, 0, true)) continue;
+      this.pedPaths.push({ ...z, laneHalf: 0.6, zebra: true });
+    }
+  }
+
+  /** May a walker standing on the kerb of this zebra start across now? */
+  _zebraWalk(ped, elapsed) {
+    const mx = (ped.x0 + ped.x1) / 2;
+    const mz = (ped.z0 + ped.z1) / 2;
+    const z = ped.zebra;
+    const need = (z.halfW * 2 + 1) / ped.speed;
+    return (
+      this.signalFor(mx, mz, z.tx, z.tz, elapsed) === 'R' &&
+      this.signalFor(mx, mz, z.tx, z.tz, elapsed + need) === 'R'
+    );
+  }
+
   _relocatePedestrian(ped, nearby) {
     if (nearby.length === 0) {
       ped.parked = true;
@@ -1245,10 +1282,14 @@ export class VietnamStreetscape {
     }
     const col = this.map.streetColliders;
     for (let attempt = 0; attempt < 6; attempt++) {
-      const path = nearby[Math.floor(Math.random() * nearby.length)];
+      // About one walker in eight heads for a signalled zebra when one is near
+      const zebras = attempt === 0 && Math.random() < 0.12 ? nearby.filter((p) => p.zebra) : [];
+      const pool = zebras.length ? zebras : nearby;
+      const path = pool[Math.floor(Math.random() * pool.length)];
       if (path.clear === undefined) this._clearWalkway(path, col);
       if (!path.clear) continue;
-      const t = Math.random();
+      // On a zebra they start on a kerb, never in the middle of the road
+      const t = path.zebra ? (Math.random() < 0.5 ? 0 : 1) : Math.random();
       const x = path.x0 + (path.x1 - path.x0) * t;
       const z = path.z0 + (path.z1 - path.z0) * t;
       // Keep walkers apart so they never stand inside one another
@@ -1256,12 +1297,15 @@ export class VietnamStreetscape {
         (other) =>
           other !== ped && !other.parked && Math.hypot(other.root.position.x - x, other.root.position.z - z) < 2.2
       );
-      if (crowded) continue;
+      if (crowded || col.wallHit(x, z, 0.25)) continue;
       ped.x0 = path.x0;
       ped.z0 = path.z0;
       ped.x1 = path.x1;
       ped.z1 = path.z1;
       ped.segLen = path.len;
+      ped.laneHalf = path.laneHalf;
+      ped.zebra = path.zebra ? path : null;
+      ped.dir = path.zebra ? (t === 0 ? 1 : -1) : ped.dir;
       ped.t = t;
       ped.yOffset = 0.16;
       ped.parked = false;
@@ -1281,6 +1325,14 @@ export class VietnamStreetscape {
     if (!col) return;
     const nx = -(path.z1 - path.z0) / path.len;
     const nz = (path.x1 - path.x0) / path.len;
+    if (path.zebra) {
+      // A zebra stays where it is painted: usable only if nothing stands on it or on its kerbs
+      for (let d = 0; path.clear && d <= path.len; d += 0.5) {
+        const u = d / path.len;
+        if (col.wallHit(path.x0 + (path.x1 - path.x0) * u, path.z0 + (path.z1 - path.z0) * u, 1.0)) path.clear = false;
+      }
+      return;
+    }
     const steps = Math.ceil(path.len / 0.8);
     const net = this.map.roadNetwork;
     for (const shift of [0, 0.4, -0.4, 0.8, -0.8]) {
@@ -1306,6 +1358,7 @@ export class VietnamStreetscape {
   }
 
   update(dt, elapsed, atmosphere, playerPos = null) {
+    if (this.furniture) this.furniture.poolMat.visible = atmosphere === 'night';
     if (this.skyDome) {
       this.skyDome.visible = atmosphere === 'day' && !this.hasHdriSky;
       if (playerPos) {
@@ -1359,7 +1412,12 @@ export class VietnamStreetscape {
 
     if (playerPos) {
       for (const cell of this.treeCells) {
-        cell.visible = Math.hypot(cell.userData.cx - playerPos.x, cell.userData.cz - playerPos.z) < (cell.userData.range || 750);
+        const d = Math.hypot(cell.userData.cx - playerPos.x, cell.userData.cz - playerPos.z);
+        const show = d < (cell.userData.range || 750);
+        if (show && cell.userData.shown !== true) ditherFade.appear(cell);
+        cell.userData.shown = cell.visible = show;
+        const lods = cell.userData.lodGeometries;
+        if (lods && cell.visible) cell.geometry = lods[d < cell.userData.lodDist ? 0 : 1];
       }
     }
 
@@ -1371,15 +1429,20 @@ export class VietnamStreetscape {
       this._lastPedPool = nowMs;
       nearbyPaths = this.pedPaths.filter((path) => {
         const d = Math.hypot((path.x0 + path.x1) * 0.5 - playerPos.x, (path.z0 + path.z1) * 0.5 - playerPos.z);
-        return d > 20 && d < 130;
+        return d > 14 && d < 95;
       });
+    }
+    if (repool) {
+      // Only the nearest walkers are drawn: each one costs several draw calls
+      const byDist = this.pedestrians.filter((p) => !p.parked && p.ready).sort((a, b) => (a.dist || 0) - (b.dist || 0));
+      byDist.forEach((p, i) => (p.crowded = i >= this.pedDrawLimit));
     }
     for (const ped of this.pedestrians) {
       if (ped.pooled) {
         if (repool) {
           const far =
             ped.parked ||
-            Math.hypot(ped.root.position.x - playerPos.x, ped.root.position.z - playerPos.z) > 190;
+            Math.hypot(ped.root.position.x - playerPos.x, ped.root.position.z - playerPos.z) > 125;
           if (far) this._relocatePedestrian(ped, nearbyPaths);
         }
         if (ped.parked) continue;
@@ -1393,6 +1456,16 @@ export class VietnamStreetscape {
         const gap = (other.t - ped.t) * ped.dir * ped.segLen;
         if (gap > 0 && gap < 1.4) pace = Math.min(pace, other.speed * (gap < 0.9 ? 0.5 : 1));
       }
+      // Kerb of a zebra: wait for the walk phase. The kerb is the 1 m of sidewalk at each end.
+      ped.waiting = false;
+      if (ped.zebra) {
+        const kerb = 1 / ped.segLen;
+        const atStart = ped.dir > 0 ? ped.t <= kerb : ped.t >= 1 - kerb;
+        if (atStart && !this._zebraWalk(ped, elapsed)) {
+          ped.waiting = true;
+          pace = 0;
+        }
+      }
       ped.t += (ped.dir * pace * dt) / ped.segLen;
       if (ped.t > 1) {
         ped.t = 1;
@@ -1403,11 +1476,13 @@ export class VietnamStreetscape {
       }
 
       // Walkers keep right, so the two directions on one sidewalk pass side by side
-      const lane = ped.pooled ? (0.38 * ped.dir) / ped.segLen : 0;
+      const lane = ped.pooled ? ((ped.laneHalf ?? 0.38) * ped.dir) / ped.segLen : 0;
       const px = ped.x0 + (ped.x1 - ped.x0) * ped.t - (ped.z1 - ped.z0) * lane;
       const pz = ped.z0 + (ped.z1 - ped.z0) * ped.t + (ped.x1 - ped.x0) * lane;
 
-      if (playerPos && Math.hypot(px - playerPos.x, pz - playerPos.z) > 380) {
+      const dist = playerPos ? Math.hypot(px - playerPos.x, pz - playerPos.z) : 0;
+      ped.dist = dist;
+      if (dist > this.pedDrawDistance || ped.crowded) {
         ped.root.visible = false;
         continue;
       }
@@ -1418,11 +1493,13 @@ export class VietnamStreetscape {
       const yaw = Math.atan2(-dz, dx);
       const groundY = this.map.getElevationAt(px, pz);
 
-      ped.root.position.set(px, groundY + (ped.yOffset || 0), pz);
+      // 0.16 m is the sidewalk; on the zebra itself the walker is down on the asphalt
+      const onRoad = ped.zebra && Math.abs(ped.t - 0.5) * ped.segLen < ped.zebra.halfW;
+      ped.root.position.set(px, groundY + (onRoad ? 0.02 : ped.yOffset || 0), pz);
       ped.root.rotation.y = yaw;
 
       if (ped.mixer) {
-        ped.mixer.update(dt);
+        if (!ped.waiting) ped.mixer.update(dt);
       } else {
         const swing = Math.sin(elapsed * (ped.speed * 4.4) + ped.phase) * 0.52;
         ped.legL.rotation.z = swing;

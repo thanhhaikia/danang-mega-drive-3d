@@ -1,4 +1,6 @@
+import { mergeStaticMeshes } from '../render/staticMerge.js';
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import * as CANNON from 'cannon-es';
 import {
   addSmoothRampBox,
@@ -14,6 +16,21 @@ import {
 } from './mergedMapBuilder.js';
 import { loadFerrariModel } from '../vehicle/multiSurfaceCar.js';
 
+export const SONG_HAN_SWING_S = 7; // seconds for the swing span to turn 90°
+
+// Dragon water jet: launch velocity (m/s), gravity (m/s²) and time in the air until it meets the deck
+const DRAGON_BODY_R = 1.85;
+// Underside of the dragon's body above the deck at its troughs: the height of the plinth it rests on
+const DRAGON_BODY_CLEARANCE = 0.75;
+export const WATER_JET_V0 = { x: 22, y: 12 };
+export const WATER_JET_G = 14;
+export const WATER_JET_FLIGHT_S = 2.4;
+
+/** Where water that left `mouth` t seconds ago is now. */
+export function waterJetPoint(mouth, t) {
+  return new THREE.Vector3(mouth.x + WATER_JET_V0.x * t, mouth.y + WATER_JET_V0.y * t - 0.5 * WATER_JET_G * t * t, mouth.z);
+}
+
 export class LandmarksAndDams {
   constructor(mapBuilder) {
     this.map = mapBuilder;
@@ -28,13 +45,11 @@ export class LandmarksAndDams {
     this.dragonLedMat = null;
     this.dragonFireLight = null;
     this.dragonFireParticles = [];
-    this.dragonFireTimer = 7.0;
     this.dragonFireActiveTime = 0;
     this.onDragonFireCallback = null;
 
     // Dragon Water Spray / Spillway state (KeyG)
     this.spillwayOpen = false;
-    this.spillwayTimer = 22.0;
     this.spillwayParticles = [];
     this.spillwayMistMesh = null;
     this.onSpillwayChanged = null;
@@ -44,7 +59,7 @@ export class LandmarksAndDams {
     this.swingSpanBody = null;
     this.songHanBaseYaw = Math.atan2(62, 458); // exact real ENE azimuth!
     this.songHanOpen = false;
-    this.songHanTimer = 26.0;
+    this.songHanHold = 0;
     this.songHanAngle = 0;
     this.swingWarningLights = [];
 
@@ -57,6 +72,8 @@ export class LandmarksAndDams {
     this.onTollSmash = null;
     this.onPrototypeHeist = null;
 
+    const group = this.map.horizonGroup;
+    const before = new Set(group.children);
     this._buildRiverSafetyCurbs();
     this._buildDragonBridgeRealGPS();
     this._buildSongHanBridgeRealGPS();
@@ -65,6 +82,11 @@ export class LandmarksAndDams {
     this._buildSonTraCoastalPass();
     this._buildMarinaAndTollPlaza();
     this._buildGarages();
+    // Moving parts keep their own meshes; the rest becomes one mesh per material per cell
+    for (const o of [this.swingSpanGroup, this.prototypeRing, this.prototypeCarGroup, this.spillwayMistMesh, ...this.garageRings]) {
+      if (o) o.userData.dynamic = true;
+    }
+    mergeStaticMeshes(group.children.filter((c) => !before.has(c)), group);
   }
 
   _buildRiverSafetyCurbs() {
@@ -134,32 +156,59 @@ export class LandmarksAndDams {
       roughness: 0.25,
     });
 
+    // The body stands on the deck: every trough rests on a plinth in the median, and the last
+    // rise carries the neck up into the head instead of diving back to the road
     const pts = [];
-    const archWaves = 5;
-    for (let i = 0; i <= 80; i++) {
-      const t = i / 80;
-      const x = -275 + t * 630;
-      const zBase = 3.0 + t * -20.5;
-      const wy = yDeck + 3.5 + Math.abs(Math.sin(t * Math.PI * archWaves)) * 18.0;
-      const wz = zBase + Math.sin(t * Math.PI * archWaves) * 2.8;
+    const archWaves = 4.5;
+    const lastTrough = (archWaves - 0.5) / archWaves;
+    const headLift = 11.5;
+    // 90 steps put a point exactly on every trough (t = k / 4.5)
+    for (let i = 0; i <= 90; i++) {
+      const t = i / 90;
+      const neck = t > lastTrough;
+      const x = -275 + t * 633;
+      const zBase = 3.0 + t * -20.6;
+      const wave = Math.sin(t * Math.PI * archWaves);
+      // Rounded at the bottom, so the tube lies on the plinth rather than touching it at a cusp
+      const rise = Math.sqrt(wave * wave + 0.0144) - 0.12;
+      const wy = yDeck + DRAGON_BODY_CLEARANCE + DRAGON_BODY_R + (rise / 0.887) * (neck ? headLift - DRAGON_BODY_CLEARANCE - DRAGON_BODY_R : 18.0);
+      const wz = zBase + (neck ? 0 : wave * 2.8);
       pts.push(new THREE.Vector3(x, wy, wz));
     }
+    // Where the dragon meets the deck, for the grounding check
+    this.dragonStruts = [];
+    this.dragonPlinths = [];
+    const plinthMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.85 });
+    const bridgeYaw = Math.atan2(21.5, 660);
+    for (let k = 0; k <= archWaves - 0.5; k++) {
+      const t = k / archWaves;
+      const px = -275 + t * 633;
+      const pz = 3.0 + t * -20.6;
+      const plinth = new THREE.Mesh(new THREE.BoxGeometry(5, DRAGON_BODY_CLEARANCE + 0.1, 2), plinthMat);
+      plinth.position.set(px, yDeck + (DRAGON_BODY_CLEARANCE + 0.1) / 2, pz);
+      plinth.rotation.y = bridgeYaw;
+      this.dragonPlinths.push({ x: px, z: pz });
+      g.add(plinth);
+      this.map.addStaticBox(px, yDeck + DRAGON_BODY_CLEARANCE / 2, pz, 2.5, DRAGON_BODY_CLEARANCE / 2, 1, COLLISION_GROUPS.WALL, 0, bridgeYaw);
+    }
     const curve = new THREE.CatmullRomCurve3(pts);
-    const bodyTube = new THREE.Mesh(new THREE.TubeGeometry(curve, 140, 1.85, 10, false), this.dragonLedMat);
+    const bodyTube = new THREE.Mesh(new THREE.TubeGeometry(curve, 220, DRAGON_BODY_R, 10, false), this.dragonLedMat);
     bodyTube.castShadow = true;
     g.add(bodyTube);
 
     // Vertical arch hangers down to median
     for (let i = 4; i < pts.length - 4; i += 4) {
       const p = pts[i];
+      if (p.y - yDeck < 4) continue; // the body itself is on its plinth here
       const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.4, p.y - yDeck, 6), this.dragonLedMat);
       strut.position.set(p.x, (p.y + yDeck) * 0.5, p.z);
+      this.dragonStruts.push({ x: p.x, z: p.z, top: p.y });
       g.add(strut);
     }
 
     // Dragon Head on East End (x = +358, z = -17.6) facing East toward Võ Văn Kiệt & Biển Mỹ Khê
     const head = new THREE.Group();
-    head.position.set(358, yDeck + 11.5, -17.6);
+    head.position.set(358, yDeck + headLift, -17.6);
     const snout = new THREE.Mesh(new THREE.ConeGeometry(3.6, 10.5, 6), this.dragonLedMat);
     snout.rotation.z = -Math.PI / 2;
     snout.position.x = 3.8;
@@ -173,49 +222,126 @@ export class LandmarksAndDams {
     g.add(head);
 
     this.dragonFireLight = new THREE.PointLight(0xff5500, 0, 110, 1.4);
-    this.dragonFireLight.position.set(368, yDeck + 12, -18);
+    // Tip of the snout: fire and water both leave from here
+    this.dragonMouth = new THREE.Vector3(367.6, yDeck + 11.5, -17.6);
+    this.dragonFireLight.position.set(372, yDeck + 14, -18);
     g.add(this.dragonFireLight);
 
     const fireGeo = new THREE.SphereGeometry(1.3, 7, 7);
     for (let i = 0; i < 26; i++) {
       const mat = new THREE.MeshBasicMaterial({
-        color: i % 2 === 0 ? 0xff6600 : 0xffe033,
+        color: i % 2 === 0 ? 0xff4d00 : 0xffb800,
         transparent: true,
         opacity: 0,
+        depthWrite: false,
+        fog: false,
       });
       const m = new THREE.Mesh(fireGeo, mat);
       m.visible = false;
+      m.frustumCulled = false; // the plume must not vanish as the camera turns
       this.scene.add(m);
       this.dragonFireParticles.push({ mesh: m, life: 0, maxLife: 1, vel: new THREE.Vector3() });
     }
 
     // Water Mist Show Particles (KeyG: Cầu Rồng Phun Nước!)
-    const dropGeo = new THREE.SphereGeometry(1.35, 6, 6);
-    for (let i = 0; i < 32; i++) {
+    const dropGeo = new THREE.SphereGeometry(0.6, 6, 6);
+    for (let i = 0; i < 48; i++) {
       const m = new THREE.Mesh(
         dropGeo,
-        new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0 })
+        new THREE.MeshBasicMaterial({ color: 0xbfe3fb, transparent: true, opacity: 0, depthWrite: false, fog: false })
       );
       m.visible = false;
+      m.frustumCulled = false;
       this.scene.add(m);
       this.spillwayParticles.push({ mesh: m, life: 0, maxLife: 1, vel: new THREE.Vector3() });
     }
+
+    // The jet itself: a tube along the ballistic path out of the mouth, so the arc reads as one stream
+    const jetPts = [];
+    for (let i = 0; i <= 24; i++) jetPts.push(waterJetPoint(this.dragonMouth, (i / 24) * WATER_JET_FLIGHT_S));
+    const jetCurve = new THREE.CatmullRomCurve3(jetPts);
+    const jetGeo = new THREE.TubeGeometry(jetCurve, 48, 1, 10, false);
+    const jp = jetGeo.attributes.position;
+    const jc = new THREE.Vector3();
+    for (let i = 0; i < jp.count; i++) {
+      // 0.45 m at the mouth, 1.5 m where it lands
+      const t = Math.floor(i / 11) / 48;
+      jetCurve.getPoint(t, jc);
+      const r = 0.45 + t * 1.05;
+      jp.setXYZ(i, jc.x + (jp.getX(i) - jc.x) * r, jc.y + (jp.getY(i) - jc.y) * r, jc.z + (jp.getZ(i) - jc.z) * r);
+    }
+    this.waterJet = new THREE.Mesh(
+      jetGeo,
+      new THREE.MeshBasicMaterial({ color: 0xd6efff, transparent: true, opacity: 0.78, depthWrite: false, fog: false })
+    );
+    this.waterJet.visible = false;
+    this.waterJet.frustumCulled = false;
+    this.scene.add(this.waterJet);
 
     this.spillwayMistMesh = new THREE.Mesh(
       new THREE.BoxGeometry(110, 8, 34),
       new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0, depthWrite: false })
     );
-    this.spillwayMistMesh.position.set(345, yDeck + 3.8, -17);
+    this.spillwayMistMesh.position.set(400, yDeck + 3.8, -19);
     this.spillwayMistMesh.visible = false;
     g.add(this.spillwayMistMesh);
 
-    const sign = new THREE.Mesh(
-      new THREE.PlaneGeometry(20, 4.8),
-      new THREE.MeshBasicMaterial({ map: createNeonSignTexture('CẦU RỒNG • ĐÀ NẴNG', '#140c02', '#facc15'), side: THREE.DoubleSide })
-    );
-    sign.position.set(-292, yDeck + 9.5, 3.5);
-    sign.rotation.y = -Math.PI / 2;
-    g.add(sign);
+    // Dragon tail on the west end: a tapering curl ending in a fin fan
+    const tailPts = [];
+    for (let i = 0; i <= 12; i++) {
+      const t = i / 12;
+      tailPts.push(new THREE.Vector3(-275 - t * 17, yDeck + DRAGON_BODY_CLEARANCE + DRAGON_BODY_R + Math.sin(t * Math.PI * 0.85) * 8.5, 3.0 + Math.sin(t * Math.PI) * 1.6));
+    }
+    const tailCurve = new THREE.CatmullRomCurve3(tailPts);
+    const tailGeo = new THREE.TubeGeometry(tailCurve, 24, 1.85, 10, false);
+    const tp = tailGeo.attributes.position;
+    const centre = new THREE.Vector3();
+    for (let i = 0; i < tp.count; i++) {
+      const t = Math.floor(i / 11) / 24;
+      tailCurve.getPoint(t, centre);
+      const k = 1 - t * 0.72;
+      tp.setXYZ(i, centre.x + (tp.getX(i) - centre.x) * k, centre.y + (tp.getY(i) - centre.y) * k, centre.z + (tp.getZ(i) - centre.z) * k);
+    }
+    tailGeo.computeVertexNormals();
+    const tail = new THREE.Mesh(tailGeo, this.dragonLedMat);
+    tail.castShadow = true;
+    g.add(tail);
+    const tailEnd = tailPts[tailPts.length - 1];
+    for (const [pitch, len] of [[0.25, 7.5], [0.75, 6.2], [-0.3, 6.2], [1.25, 4.6], [-0.85, 4.6]]) {
+      const fin = new THREE.Mesh(new THREE.ConeGeometry(0.9, len, 4), this.dragonLedMat);
+      fin.scale.z = 0.3;
+      fin.position.set(tailEnd.x - Math.cos(pitch) * len * 0.5, tailEnd.y + Math.sin(pitch) * len * 0.5, tailEnd.z);
+      fin.rotation.z = Math.PI / 2 + pitch;
+      g.add(fin);
+    }
+
+    // Street lamps on both parapets, every 33 m of the level span
+    const lampCount = 21;
+    const poleGeo = new THREE.CylinderGeometry(0.11, 0.16, 8.5, 6);
+    poleGeo.translate(0, 4.25, 0);
+    const headGeo = new THREE.BoxGeometry(0.5, 0.18, 1.9);
+    const poles = new THREE.InstancedMesh(poleGeo, railMat, lampCount * 2);
+    this.bridgeLampMat = new THREE.MeshStandardMaterial({ color: 0xfff4d6, emissive: 0xffd9a0, emissiveIntensity: 0.4 });
+    const lampHeads = new THREE.InstancedMesh(headGeo, this.bridgeLampMat, lampCount * 2);
+    const lampYaw = Math.atan2(21.5, 660);
+    const dummy = new THREE.Object3D();
+    dummy.rotation.y = lampYaw;
+    for (let i = 0; i < lampCount; i++) {
+      const t = i / (lampCount - 1);
+      const cx = -290 + 660 * t;
+      const cz = 3.5 - 21.5 * t;
+      for (const side of [-1, 1]) {
+        const n = i * 2 + (side > 0 ? 1 : 0);
+        const off = side * (halfW - 0.45);
+        dummy.position.set(cx + Math.sin(lampYaw) * off, yDeck, cz + Math.cos(lampYaw) * off);
+        dummy.updateMatrix();
+        poles.setMatrixAt(n, dummy.matrix);
+        dummy.position.set(cx + Math.sin(lampYaw) * (off - side * 0.8), yDeck + 8.5, cz + Math.cos(lampYaw) * (off - side * 0.8));
+        dummy.updateMatrix();
+        lampHeads.setMatrixAt(n, dummy.matrix);
+      }
+    }
+    g.add(poles, lampHeads);
   }
 
   _buildSongHanBridgeRealGPS() {
@@ -286,13 +412,6 @@ export class LandmarksAndDams {
       this.songHanBaseYaw
     );
 
-    const sign = new THREE.Mesh(
-      new THREE.PlaneGeometry(18, 4.4),
-      new THREE.MeshBasicMaterial({ map: createNeonSignTexture('CẦU SÔNG HÀN', '#06182c', '#38bdf8'), side: THREE.DoubleSide })
-    );
-    sign.position.set(-262, yDeck + 8.5, -1197);
-    sign.rotation.y = -Math.PI / 2;
-    g.add(sign);
   }
 
   _buildTranThiLySailBridgeRealGPS() {
@@ -306,47 +425,38 @@ export class LandmarksAndDams {
     addSmoothRampBox(this.world, g, this.groundMat, this.map.roadMat, -92, yDeck, 1244, 595, yDeck, 1147, halfW, railMat);
     addSmoothRampBox(this.world, g, this.groundMat, this.map.roadMat, 595, yDeck, 1147, 665, 0, 1137, halfW, railMat);
 
-    // Iconic 145m Tilted Sail Pylon at center (245, 0, 1196) leaning 12° West!
+    // Single 118 m pylon on the median, leaning 12° west (away from the main span), held by 12 stay
+    // cables in the centre plane: 9 fanning over the main span, 3 back stays
     const sailGroup = new THREE.Group();
     sailGroup.position.set(245, yDeck, 1196);
     sailGroup.rotation.y = Math.atan2(97, 687);
 
-    const pylonMat = new THREE.MeshStandardMaterial({
-      color: 0xf8fafc,
-      emissive: 0xf43f5e,
-      emissiveIntensity: 0.35,
-      roughness: 0.3,
-    });
-    const pylon = new THREE.Mesh(new THREE.CylinderGeometry(2.2, 4.4, 118, 10), pylonMat);
-    pylon.position.set(-12, 56, 0);
-    pylon.rotation.z = 0.21; // 12-degree tilt!
+    const TILT = 0.21;
+    const PYLON_H = 118;
+    const pylonMat = new THREE.MeshStandardMaterial({ color: 0xd9dee6, roughness: 0.45 });
+    const pylonGeo = new THREE.CylinderGeometry(0.75, 1.1, PYLON_H, 10);
+    pylonGeo.scale(2.4, 1, 1); // slender across the deck, deep along it
+    pylonGeo.translate(0, PYLON_H / 2, 0);
+    const pylon = new THREE.Mesh(pylonGeo, pylonMat);
+    pylon.rotation.z = TILT;
     sailGroup.add(pylon);
+    const plinth = new THREE.Mesh(new THREE.BoxGeometry(6, 0.9, 2), railMat);
+    plinth.position.y = 0.45;
+    sailGroup.add(plinth);
+    this.map.addStaticBox(245, yDeck + 1.5, 1196, 3, 1.5, 1, COLLISION_GROUPS.WALL, 0, sailGroup.rotation.y);
 
-    // Red/White Sail Stay Cables fanning across deck
-    const redCable = new THREE.MeshBasicMaterial({ color: 0xf43f5e });
-    for (let i = -8; i <= 10; i++) {
-      if (i === 0) continue;
-      const topH = 42 + Math.abs(i) * 6.5;
-      const topX = -Math.sin(0.21) * topH;
-      const topY = Math.cos(0.21) * topH;
-      const geo = new THREE.TubeGeometry(
-        new THREE.LineCurve3(new THREE.Vector3(topX, topY, 0), new THREE.Vector3(i * 22, 0.8, 0)),
-        4,
-        0.13,
-        4,
-        false
-      );
-      sailGroup.add(new THREE.Mesh(geo, redCable));
-    }
+    const at = (h) => new THREE.Vector3(-Math.sin(TILT) * h, Math.cos(TILT) * h, 0);
+    const stays = [];
+    const stay = (h, deckX) => {
+      const geo = new THREE.TubeGeometry(new THREE.LineCurve3(at(h), new THREE.Vector3(deckX, 0.3, 0)), 1, 0.24, 5, false);
+      stays.push(geo);
+    };
+    for (let i = 0; i < 9; i++) stay(52 + i * 7.6, 34 + i * 20);
+    for (let i = 0; i < 3; i++) stay(74 + i * 19, -(48 + i * 22));
+    this.tranThiLyStays = stays.length;
+    sailGroup.add(new THREE.Mesh(mergeGeometries(stays), new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.5 })));
     g.add(sailGroup);
 
-    const sign = new THREE.Mesh(
-      new THREE.PlaneGeometry(19, 4.4),
-      new THREE.MeshBasicMaterial({ map: createNeonSignTexture('CẦU TRẦN THỊ LÝ', '#260814', '#fb7185'), side: THREE.DoubleSide })
-    );
-    sign.position.set(-95, yDeck + 8.5, 1244);
-    sign.rotation.y = -Math.PI / 2;
-    g.add(sign);
   }
 
   _buildAdminCenterRealGPS() {
@@ -457,6 +567,10 @@ export class LandmarksAndDams {
       const mesh = new THREE.Mesh(armGeo, armMat);
       this.scene.add(mesh);
       this.dynamicProps.push({ body, mesh });
+      // The arm rests on a post at its outer end
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.3, 1.1, 0.3), armMat);
+      post.position.set(TOLL_BOOTH_POS.x, 0.55, TOLL_BOOTH_POS.z + dz + Math.sign(dz) * 3.6);
+      g.add(post);
 
       body.addEventListener('collide', (e) => {
         if (!this.tollBroken && e.body && e.body.mass > 800) {
@@ -492,27 +606,38 @@ export class LandmarksAndDams {
     }
   }
 
+  /** Key B: the swing span turns 90° and stays there until asked to close again. */
   triggerSongHanBridge(forceState = null) {
     this.songHanOpen = forceState !== null ? forceState : !this.songHanOpen;
-    this.songHanTimer = this.songHanOpen ? 16.0 : 28.0;
+    this.songHanHold = 0;
     return this.songHanOpen;
+  }
+
+  /** Reset: fire and water off at once, the next automatic show starts from a full timer. */
+  stopDragonShows() {
+    this.dragonFireActiveTime = 0;
+    this.dragonFireLight.intensity = 0;
+    for (const p of [...this.dragonFireParticles, ...this.spillwayParticles]) {
+      p.life = 0;
+      p.mesh.visible = false;
+    }
+    if (this.spillwayOpen) this.triggerSpillway(false);
   }
 
   triggerDragonFire() {
     this.dragonFireActiveTime = 3.0;
-    this.dragonFireTimer = 17.0;
     if (this.onDragonFireCallback) this.onDragonFireCallback();
   }
 
   triggerSpillway(forceState = null) {
     this.spillwayOpen = forceState !== null ? forceState : !this.spillwayOpen;
-    this.spillwayTimer = this.spillwayOpen ? 16.0 : 25.0;
     if (this.onSpillwayChanged) this.onSpillwayChanged(this.spillwayOpen);
     return this.spillwayOpen;
   }
 
+  /** True while the span is open or turning either way: nothing may drive onto it. */
   isSongHanOpen() {
-    return this.songHanOpen || this.songHanAngle > 0.15;
+    return this.songHanOpen || this.songHanAngle > 0.002;
   }
 
   isSpillwayOpen() {
@@ -526,25 +651,28 @@ export class LandmarksAndDams {
   update(dt, elapsed, playerPos) {
     if (this.dragonLedMat) {
       const hue = 0.09 + 0.05 * Math.sin(elapsed * 0.65);
-      this.dragonLedMat.emissive.setHSL(((hue % 1) + 1) % 1, 0.95, 0.54);
-      this.dragonLedMat.emissiveIntensity = this.map.atmosphere === 'night' ? 1.8 : 0.45;
+      const night = this.map.atmosphere === 'night';
+      // Gold by day and by night: after dark the whole body glows instead of cycling colours
+      this.dragonLedMat.emissive.setHSL(night ? 0.115 + 0.012 * Math.sin(elapsed * 0.65) : ((hue % 1) + 1) % 1, 0.95, 0.54);
+      this.dragonLedMat.emissiveIntensity = night ? 2.6 + 0.3 * Math.sin(elapsed * 1.3) : 0.45;
+      if (this.bridgeLampMat) this.bridgeLampMat.emissiveIntensity = this.map.atmosphere === 'night' ? 2.4 : 0.15;
     }
 
-    // Dragon Fire Show
-    this.dragonFireTimer -= dt;
-    if (this.dragonFireTimer <= 0) this.triggerDragonFire();
-
+    // Dragon fire: only when asked for (key F), never on its own
     if (this.dragonFireActiveTime > 0) {
       this.dragonFireActiveTime -= dt;
       this.dragonFireLight.intensity = 65 + Math.sin(elapsed * 42) * 26;
+      let lit = 0;
       for (const p of this.dragonFireParticles) {
         if (p.life <= 0) {
-          p.life = 0.6 + Math.random() * 0.4;
-          p.maxLife = p.life;
           p.mesh.visible = true;
-          p.mesh.position.set(364, BRIDGE_DECK_Y + 11.5, -17.6 + (Math.random() - 0.5) * 1.6);
-          p.vel.set(24 + Math.random() * 14, 1.5 + Math.random() * 4, (Math.random() - 0.5) * 5);
-          break;
+          p.life = 1.5 + Math.random() * 0.5;
+          p.maxLife = p.life;
+          p.mesh.position.copy(this.dragonMouth);
+          p.mesh.position.z += (Math.random() - 0.5) * 1.6;
+          // Out of the mouth and up: the plume clears the arches, so it shows from the west ramp
+          p.vel.set(18 + Math.random() * 10, 17 + Math.random() * 9, (Math.random() - 0.5) * 5);
+          if (++lit >= 2) break;
         }
       }
     } else {
@@ -556,30 +684,33 @@ export class LandmarksAndDams {
         p.life -= dt;
         p.mesh.position.addScaledVector(p.vel, dt);
         const norm = Math.max(0, p.life / p.maxLife);
-        p.mesh.scale.setScalar(0.8 + (1 - norm) * 2.8);
-        p.mesh.material.opacity = norm * 0.85;
+        p.mesh.scale.setScalar(1 + (1 - norm) * 8.5);
+        p.mesh.material.opacity = Math.min(1, norm * 1.6) * 0.9;
         if (p.life <= 0) p.mesh.visible = false;
       }
     }
 
-    // Dragon Water Spray Show (KeyG)
-    this.spillwayTimer -= dt;
-    if (this.spillwayTimer <= 0) this.triggerSpillway();
-
+    // Dragon water jet: off until key G turns it on
     if (this.spillwayOpen) {
+      // Drops leave at a steady rate that keeps the whole pool spread along the jet, whatever the frame time
+      const rate = this.spillwayParticles.length / WATER_JET_FLIGHT_S;
+      this.waterEmit = Math.min((this.waterEmit ?? 0) + dt * rate, this.spillwayParticles.length);
       for (const sp of this.spillwayParticles) {
-        if (sp.life <= 0) {
-          sp.life = 1.1 + Math.random() * 0.4;
-          sp.maxLife = sp.life;
-          sp.mesh.visible = true;
-          sp.mesh.position.set(364, BRIDGE_DECK_Y + 11.5, -17.6);
-          sp.vel.set(-18 - Math.random() * 14, 6 + Math.random() * 5, (Math.random() - 0.5) * 12);
-          break;
-        }
+        if (this.waterEmit < 1) break;
+        if (sp.life > 0) continue;
+        this.waterEmit -= 1;
+        sp.mesh.visible = true;
+        sp.maxLife = WATER_JET_FLIGHT_S;
+        // A drop owed from earlier in this frame starts that far along the curve
+        sp.life = WATER_JET_FLIGHT_S - this.waterEmit / rate;
+        // Drops ride the same parabola as the jet; `vel` is how fast each one drifts off its axis
+        sp.vel.set((Math.random() - 0.5) * 0.5, (Math.random() - 0.5) * 0.5, (Math.random() - 0.5) * 0.5);
       }
+      this.waterJet.visible = true;
       this.spillwayMistMesh.visible = true;
-      this.spillwayMistMesh.material.opacity = Math.min(0.26, this.spillwayMistMesh.material.opacity + dt * 0.15);
-    } else if (this.spillwayMistMesh.visible) {
+      this.spillwayMistMesh.material.opacity = Math.min(0.1, this.spillwayMistMesh.material.opacity + dt * 0.15);
+    } else if (this.spillwayMistMesh.visible || this.waterJet.visible) {
+      this.waterJet.visible = false;
       this.spillwayMistMesh.material.opacity = Math.max(0, this.spillwayMistMesh.material.opacity - dt * 0.15);
       if (this.spillwayMistMesh.material.opacity <= 0.01) this.spillwayMistMesh.visible = false;
     }
@@ -587,21 +718,24 @@ export class LandmarksAndDams {
     for (const sp of this.spillwayParticles) {
       if (sp.life > 0) {
         sp.life -= dt;
-        sp.vel.y -= dt * 14;
-        sp.mesh.position.addScaledVector(sp.vel, dt);
+        const age = sp.maxLife - sp.life;
+        sp.mesh.position.copy(waterJetPoint(this.dragonMouth, age)).addScaledVector(sp.vel, age);
         const norm = Math.max(0, sp.life / sp.maxLife);
-        sp.mesh.scale.setScalar(1.0 + (1 - norm) * 3.0);
-        sp.mesh.material.opacity = norm * 0.7;
+        sp.mesh.scale.setScalar(1.0 + (1 - norm) * 2.2);
+        sp.mesh.material.opacity = 0.35 + norm * 0.5;
         if (sp.life <= 0) sp.mesh.visible = false;
       }
     }
 
     // Song Han Swing Bridge
-    this.songHanTimer -= dt;
-    if (this.songHanTimer <= 0) this.triggerSongHanBridge();
-
-    const targetAngle = this.songHanOpen ? 1.22 : 0;
-    this.songHanAngle += (targetAngle - this.songHanAngle) * Math.min(1, dt * 1.9);
+    // Constant rate: 90° in SONG_HAN_SWING_S. Opening waits (at most 8 s) for traffic to leave the span.
+    const targetAngle = this.songHanOpen ? Math.PI / 2 : 0;
+    if (this.songHanOpen && this.songHanAngle === 0 && this.songHanHold < 8 && this.isSwingSpanOccupied?.()) {
+      this.songHanHold += dt;
+    } else {
+      const stepAngle = (Math.PI / 2 / SONG_HAN_SWING_S) * dt;
+      this.songHanAngle += Math.max(-stepAngle, Math.min(stepAngle, targetAngle - this.songHanAngle));
+    }
 
     if (this.swingSpanGroup && this.swingSpanBody) {
       const totalYaw = this.songHanBaseYaw + this.songHanAngle;
@@ -616,7 +750,10 @@ export class LandmarksAndDams {
     if (!this.heistCompleted && this.prototypeCarGroup) {
       this.prototypeCarGroup.rotation.y = elapsed * 0.9;
       this.prototypeRing.rotation.z = -elapsed * 1.8;
-      if (playerPos && Math.hypot(playerPos.x - PROTOTYPE_HEIST_POS.x, playerPos.z - PROTOTYPE_HEIST_POS.z) < 7.5) {
+      const heistDist = playerPos ? Math.hypot(playerPos.x - PROTOTYPE_HEIST_POS.x, playerPos.z - PROTOTYPE_HEIST_POS.z) : 0;
+      // The showcase car is 700k triangles: not worth drawing from across the city
+      this.prototypeCarGroup.visible = heistDist < 220;
+      if (playerPos && heistDist < 7.5) {
         this.heistCompleted = true;
         this.prototypeCarGroup.visible = false;
         if (this.onPrototypeHeist) this.onPrototypeHeist();

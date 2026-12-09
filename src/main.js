@@ -1,3 +1,4 @@
+import * as geo from './world/geo.js';
 import './assetBase.js';
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
@@ -7,10 +8,12 @@ import { MergedMapBuilder, REGIONS } from './world/mergedMapBuilder.js';
 import { LandmarksAndDams } from './world/landmarksAndDams.js';
 import { VietnamStreetscape } from './world/vietnamStreetscape.js';
 import { MultiSurfaceCar } from './vehicle/multiSurfaceCar.js';
+import { GridBroadphase } from './physics/gridBroadphase.js';
 import { TrafficAndPoliceSystem } from './ai/trafficAndPolice.js';
 import { WebAudioSynth } from './audio/webAudioSynth.js';
 import { GpsMapAndTouchHUD } from './ui/gpsMapAndTouchHUD.js';
 import { QaOverlay } from './qa/qaOverlay.js';
+import { ditherFade } from './render/ditherFade.js';
 
 const canvas = document.getElementById('game-canvas');
 const renderer = new THREE.WebGLRenderer({
@@ -36,7 +39,7 @@ const postFx = new PostFx(renderer, scene, camera);
 const world = new CANNON.World({
   gravity: new CANNON.Vec3(0, -18, 0),
 });
-world.broadphase = new CANNON.SAPBroadphase(world);
+world.broadphase = new GridBroadphase(world);
 world.defaultContactMaterial.friction = 0.25;
 world.defaultContactMaterial.restitution = 0.15;
 
@@ -98,6 +101,7 @@ const hud = new GpsMapAndTouchHUD({
   onFirstInteraction: () => audio.unlock(),
   onSelectCarBrand: (brandId) => {
     const spec = playerCar.selectCarBrand(brandId);
+    trafficSystem.resetPursuit();
     hud.showBanner(`ĐÃ CHỌN XE: ${spec.name} (${spec.plate})`, '#facc15');
   },
   onQualityChange: (profile) => applyQualityProfile(profile),
@@ -121,7 +125,7 @@ const hud = new GpsMapAndTouchHUD({
   onToggleBridge: () => {
     const open = landmarks.triggerSongHanBridge();
     hud.showBanner(
-      open ? 'CẦU SÔNG HÀN ĐANG QUAY MỞ NHỊP GIỮA!' : 'CẦU SÔNG HÀN ĐANG ĐÓNG NHỊP',
+      open ? 'CẦU SÔNG HÀN QUAY 90° MỞ NHỊP GIỮA – XE DỪNG CHỜ' : 'CẦU SÔNG HÀN ĐANG QUAY ĐÓNG NHỊP',
       '#f59e0b'
     );
   },
@@ -136,10 +140,7 @@ const hud = new GpsMapAndTouchHUD({
       '#2dd4bf'
     );
   },
-  onResetCar: () => {
-    playerCar.respawnNearestRoad();
-    hud.showBanner('ĐÃ ĐƯA XE TRỞ LẠI ĐƯỜNG CHÍNH', '#38bdf8');
-  },
+  onResetCar: () => resetPlayerCar(),
   onSelectGpsRegion: (regionId) => {
     const region = REGIONS.find((r) => r.id === regionId);
     if (!region) return;
@@ -152,12 +153,19 @@ const hud = new GpsMapAndTouchHUD({
   onFastTravelRegion: (regionId) => {
     const region = REGIONS.find((r) => r.id === regionId);
     if (!region) return;
-    playerCar.teleportTo(region.spawn.x, region.spawn.y + 0.4, region.spawn.z, region.spawn.yaw);
+    teleportPlayer(region.spawn.x, region.spawn.z);
     activeGpsRegion = null;
     activeGpsPath = [];
     gpsBeacon.visible = false;
-    mapBuilder.updateChunks(playerCar.chassisBody.position);
     hud.showBanner(`ĐÃ DỊCH CHUYỂN TỚI: ${region.name}`, '#34d399');
+  },
+  onMapTeleport: (x, z, name) => {
+    const spot = teleportPlayer(x, z);
+    // The old route started where the car was
+    activeGpsRegion = null;
+    activeGpsPath = [];
+    gpsBeacon.visible = false;
+    hud.showBanner(`ĐÃ DỊCH CHUYỂN TỚI: ${name ?? spot.road ?? 'làn đường gần nhất'}`, '#34d399');
   },
   onClearGps: () => {
     activeGpsRegion = null;
@@ -166,7 +174,16 @@ const hud = new GpsMapAndTouchHUD({
   },
 });
 
+/** The one reset path, for key R and the Reset button: car back on the road, wanted level 0, dragon fire/water off, 3 s of police hold. */
+function resetPlayerCar() {
+  const kind = playerCar.respawnNearestRoad();
+  trafficSystem.startResetGuard();
+  landmarks.stopDragonShows();
+  hud.showBanner(kind === 'anchor' ? 'ĐÃ ĐƯA XE VỀ ĐIỂM NEO AN TOÀN' : 'ĐÃ ĐƯA XE TRỞ LẠI ĐƯỜNG GẦN NHẤT', '#38bdf8');
+}
+
 function applyRealisticAtmosphere(mode) {
+  playerCar.setHeadlights(mode !== 'day');
   hdriEnv.setAtmosphere(mode);
   postFx.setAtmosphere(mode);
   streetscape.hasHdriSky = hdriEnv.ready;
@@ -192,6 +209,7 @@ function applyQualityProfile(profile) {
 applyQualityProfile(currentQuality);
 applyRealisticAtmosphere(mapBuilder.atmosphere || 'day');
 
+landmarks.isSwingSpanOccupied = () => trafficSystem.isSwingSpanOccupied();
 landmarks.onDragonFireCallback = () => audio.playDragonFire();
 landmarks.onTollSmash = () => trafficSystem.triggerTollSmashWanted();
 landmarks.onPrototypeHeist = () => {
@@ -205,6 +223,7 @@ landmarks.onSpillwayChanged = (open) => {
   }
 };
 
+trafficSystem.signalFor = (x, z, dx, dz, t) => streetscape.signalFor(x, z, dx, dz, t);
 trafficSystem.onWantedChanged = (stars, evading) => hud.setWanted(stars, evading);
 trafficSystem.onEventBanner = (msg, col) => hud.showBanner(msg, col);
 
@@ -218,8 +237,9 @@ playerCar.onTougeScore = (reward, combo) => {
   audio.playStuntChime();
   hud.showBanner(`TOUGE DRIFT SƠN TRÀ x${combo}! +$${reward}`, '#c084fc');
 };
-playerCar.onWaterRescue = () => {
-  hud.showBanner('RƠI XUỐNG SÔNG HÀN / BIỂN — ĐÃ CỨU HỘ LÊN BỜ!', '#f97316');
+playerCar.findRescuePoint = (pos) => trafficSystem.nearestRescuePoint(pos);
+playerCar.onWaterRescue = (kind) => {
+  hud.showBanner(kind === 'anchor' ? 'CỨU HỘ LẦN 2 TRONG 5 GIÂY — ĐƯA XE VỀ ĐIỂM NEO AN TOÀN' : 'RƠI XUỐNG SÔNG HÀN / BIỂN — ĐÃ CỨU HỘ LÊN ĐƯỜNG GẦN NHẤT!', '#f97316');
 };
 
 window.addEventListener('resize', () => {
@@ -237,11 +257,19 @@ let elapsed = 0;
 const tmpFwd = new CANNON.Vec3();
 
 let lastStepMs = 0;
+let lastCpuMs = 0;
+// Fixed physics timestep 1/60 s; at most 2 substeps per slice and 8 slices (0.267 s) per frame
+const SIM_SLICE = 1 / 30;
+const MAX_FRAME_CATCHUP = 8 * SIM_SLICE;
+console.info(
+  `[sim] 1 unit = 1 m | physics dt = 1/60 s | maxSubSteps = 2 per ${(SIM_SLICE * 1000).toFixed(1)} ms slice | catch-up <= ${MAX_FRAME_CATCHUP.toFixed(3)} s per frame`
+);
 let lastHudState = null;
 
 /** One game tick without rendering: input, AI, physics. */
 function simulate(rawDt, input) {
-  const dt = rawDt * playerCar.slowMoScale;
+  // world.step runs at most two 1/60 s substeps, so game time may not run ahead of that
+  const dt = Math.min(rawDt, 2 / 60) * playerCar.slowMoScale;
   elapsed += dt;
   realismUniforms.uRealTime.value = elapsed;
 
@@ -275,9 +303,9 @@ function simulate(rawDt, input) {
   mapBuilder.update(dt, elapsed, pPos);
   landmarks.update(dt, elapsed, pPos);
   streetscape.update(rawDt, elapsed, mapBuilder.atmosphere, pPos);
-  trafficSystem.update(dt, elapsed, playerCar, isSongHanOpen);
+  trafficSystem.update(dt, elapsed, playerCar, landmarks.songHanAngle > 0.002 ? 2 : landmarks.songHanOpen ? 1 : 0);
   const stepStart = performance.now();
-  world.step(1 / 60, dt, 4);
+  world.step(1 / 60, Math.min(dt, 0.05), 2);
   streetscape.signField?.update(dt, playerCar.chassisBody);
   lastStepMs = performance.now() - stepStart;
 
@@ -322,7 +350,7 @@ function simulate(rawDt, input) {
   const reverse = tmpFwd.dot(playerCar.chassisBody.velocity) < -1.5;
 
   lastHudState = {
-    speedKmh: playerCar.speedKmh,
+    speedKmh: playerCar.groundSpeedKmh,
     reverse,
     nitro: playerCar.nitro,
     health: playerCar.health,
@@ -344,11 +372,20 @@ function simulate(rawDt, input) {
   };
 }
 
-function teleportPlayer(x, z, yaw = 0) {
-  playerCar.teleportTo(x, mapBuilder.getElevationAt(x, z) + 0.9, z, yaw);
+/**
+ * Every teleport lands here. GPS and map clicks give no heading and are snapped onto the nearest
+ * free right-hand lane, facing along it; QA spots give their own heading and are used as measured.
+ */
+function teleportPlayer(x, z, yaw = null) {
+  const spot = yaw === null ? trafficSystem.snapToNearestRoadLane(x, z) : { x, y: mapBuilder.getElevationAt(x, z), z, yaw, source: 'qa' };
+  playerCar.teleportTo(spot.x, spot.y + 0.9, spot.z, spot.yaw);
+  trafficSystem.resetPursuit();
   mapBuilder.updateChunks(playerCar.chassisBody.position);
   mapBuilder.update(0, elapsed, playerCar.chassisBody.position);
+  return spot;
 }
+
+playerCar.cameraBlocked = (x, z) => Boolean(mapBuilder.streetColliders?.wallHit(x, z, 0.3));
 
 const qa = new QaOverlay({
   renderer,
@@ -367,14 +404,54 @@ function animate(now) {
     lastTime = now;
     return;
   }
-  const rawDt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+  renderFrame(now);
+}
+
+// CSGT cruisers stay hidden until a pursuit starts. Once their models are in, draw them once in
+// front of the camera through the real pipeline (same lights, fog and render targets), so their
+// shaders, buffers and textures are ready before the first chase. The frame drawn right after
+// in the same tick replaces the picture, so this pass never reaches the screen.
+let policeWarm = false;
+function prewarmPolice() {
+  if (!trafficSystem.policePool.every((p) => p.mesh.userData.modelReady)) return;
+  policeWarm = true;
+  const ahead = camera.getWorldDirection(new THREE.Vector3());
+  const saved = trafficSystem.policePool.map((p, k) => {
+    const lod = p.mesh.userData.lod;
+    const state = [p.mesh.visible, lod.nearGroup.visible, lod.farMesh?.visible, p.mesh.position.clone()];
+    p.mesh.visible = lod.nearGroup.visible = true;
+    if (lod.farMesh) lod.farMesh.visible = true;
+    p.mesh.position.copy(camera.position).addScaledVector(ahead, 14 + k * 5);
+    p.mesh.updateMatrixWorld(true);
+    return state;
+  });
+  postFx.render(0);
+  trafficSystem.policePool.forEach((p, k) => {
+    const lod = p.mesh.userData.lod;
+    [p.mesh.visible, lod.nearGroup.visible] = saved[k];
+    if (lod.farMesh) lod.farMesh.visible = saved[k][2];
+    p.mesh.position.copy(saved[k][3]);
+  });
+}
+
+function renderFrame(now) {
+  if (!policeWarm) prewarmPolice();
+  const cpuStart = performance.now();
+  const frameDt = Math.max(0.001, (now - lastTime) / 1000);
   lastTime = now;
   qa.frameStart();
-  simulate(rawDt, hud.getInput());
+  // Game time follows the clock down to 4 FPS: a slow frame is caught up in slices of at most
+  // 1/30 s (two fixed 1/60 s physics substeps each) instead of being cut to 50 ms.
+  const rawDt = Math.min(MAX_FRAME_CATCHUP, frameDt);
+  const input = hud.getInput();
+  let slices = 0;
+  for (let left = rawDt; left > 1e-4; left -= SIM_SLICE, slices++) simulate(Math.min(left, SIM_SLICE), input);
   playerCar.updateCamera(camera, rawDt);
   hud.update(rawDt, lastHudState);
-  qa.update(rawDt, lastStepMs);
+  qa.update(frameDt, lastStepMs, slices * 2, lastCpuMs);
+  ditherFade.update(rawDt);
   postFx.render(rawDt);
+  lastCpuMs = performance.now() - cpuStart;
 }
 
 hud.showBanner('ĐƯỜNG PHỐ 3D THỰC TẾ: NHẤN V CHỌN Ô TÔ / XE MÁY (SH, LEAD, VESPA, VINFAST) • NHẤN M ĐẾN QL1A NÚI THÀNH', '#facc15');
@@ -383,11 +460,25 @@ requestAnimationFrame(animate);
 // Test hooks, in dev and in the static build:
 //   ?spawn=x,z,yawDeg  ?cam=0..2  ?clean (no HUD)  ?qa (F3 overlay open)  ?low (low graphics)
 window.__game = {
-  renderer, scene, camera, world, playerCar, trafficSystem, mapBuilder, streetscape, hud, hdriEnv, postFx, qa,
+  ditherFade,
+  THREE, renderer, scene, camera, world, playerCar, trafficSystem, mapBuilder, streetscape, landmarks, hud, hdriEnv, postFx, qa,
   simulate,
+  /** Runs one full frame (simulation + render) `dt` seconds after the previous one; for headless profiling. */
+  resetPlayerCar,
   teleportPlayer,
+  geo,
+  /** Fixed physics timing, for the scale log. */
+  timing: { physicsDt: 1 / 60, maxSubSteps: 2, simSlice: SIM_SLICE, maxFrameCatchup: MAX_FRAME_CATCHUP },
+  get policeWarm() {
+    return policeWarm;
+  },
+  frame: (dt = 1 / 30) => renderFrame(lastTime + dt * 1000),
   paused: false,
   /** Headless physics smoke test (see scripts/physics-smoke.mjs). Rendering is paused while it runs. */
+  async runGroundingAudit(options) {
+    const { runGroundingAudit } = await import('./qa/groundingAudit.js');
+    return runGroundingAudit(this, options);
+  },
   async runPhysicsSmoke(options) {
     const { runPhysicsSmoke } = await import('./qa/physicsSmoke.js');
     this.paused = true;

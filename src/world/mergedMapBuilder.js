@@ -1,6 +1,9 @@
+import { ditherFade } from '../render/ditherFade.js';
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { assetUrl } from '../assetBase.js';
 import { RealRoadNetwork, SYNTHETIC_ROADS } from './realRoadNetwork.js';
+import { buildParkedCars } from './parkingLots.js';
 import { RealRowHouses } from './realRowHouses.js';
 import { ProximityColliders } from './proximityColliders.js';
 import { getPbrMaps, getWaterNormalMap, applyWorldSpaceUv, applyGroundDetail } from '../render/realism.js';
@@ -13,16 +16,20 @@ export const COLLISION_GROUPS = {
   WALL: 8,
 };
 
+import { latLngToWorld, tileToLatLng } from './geo.js';
 export const WATER_LEVEL = -1.5;
 export const BRIDGE_DECK_Y = 4.4;
 
 // Exact WGS84-projected metric coordinates (Origin 0,0 = Center of Cầu Rồng: 16.06110°N, 108.22745°E)
-export const SAT_BOUNDS = {
-  minX: -2471.58,
-  minZ: -2981.13,
-  maxX: 3404.73,
-  maxZ: 2859.74,
-};
+// The aerial mosaic is the 5 x 5 block of zoom-15 map tiles x 26233-26237, y 14900-14904; its world
+// footprint comes from the same lat/lng mapping as everything else
+const SAT_NW = latLngToWorld(...Object.values(tileToLatLng(26233, 14900, 15)));
+const SAT_SE = latLngToWorld(...Object.values(tileToLatLng(26238, 14905, 15)));
+export const SAT_BOUNDS = { minX: SAT_NW.x, minZ: SAT_NW.z, maxX: SAT_SE.x, maxZ: SAT_SE.z };
+
+// Mỹ Khê GPS point: the one definition read by the region list (teleport, beacon, arrival check,
+// minimap marker) and by the GPS road graph
+export const MYKHE_SPAWN = Object.freeze({ x: 1907, y: 1.1, z: -420, yaw: 0.235 }); // nose square to the shoreline, sea ahead
 
 export const REGIONS = [
   {
@@ -49,7 +56,7 @@ export const REGIONS = [
     shortName: '3. Biển Mỹ Khê',
     color: '#22d3ee',
     center: { x: 1960, z: -320 },
-    spawn: { x: 1895, y: 1.1, z: -420, yaw: -1.36 },
+    spawn: MYKHE_SPAWN,
     desc: 'Cung đường biển Võ Nguyên Giáp chạy dọc dãy cao ốc Wyndham Soleil, Mường Thanh, Nobu.',
   },
   {
@@ -85,7 +92,7 @@ export const REGIONS = [
     shortName: '7. Đèo Sơn Trà',
     color: '#c084fc',
     center: { x: 1850, z: -2150 },
-    spawn: { x: 1835, y: 1.1, z: -1760, yaw: 1.68 },
+    spawn: { x: 1802.5, y: 1.1, z: -1720, yaw: 1.571 }, // dry street at the foot of the pass, heading north
     desc: 'Cung đèo uốn lượn leo lên Bán đảo Sơn Trà – Chùa Linh Ứng ngắm toàn cảnh vịnh Đà Nẵng.',
   },
   {
@@ -99,6 +106,7 @@ export const REGIONS = [
   },
 ];
 
+export const SONG_HAN_PIVOT = { x: -31, z: -1228 }; // centre of the Cầu Sông Hàn swing span
 export const GARAGE_POS = { x: -395, z: -520 }; // Bạch Đằng Service Garage
 export const GARAGE_NORTH_POS = { x: 1785, z: -115 }; // Võ Văn Kiệt - Mỹ Khê Showroom Garage
 export const PROTOTYPE_HEIST_POS = { x: 520, z: -195 }; // Cá Chép Hóa Rồng / Marina Supercar Plaza
@@ -144,7 +152,8 @@ export function getHanRiverEdges(z) {
 // Real My Khe Beach coastline X position as a function of Z
 export function getMyKheSandStartX(z) {
   // Gently curves NNW -> SSE matching real Vo Nguyen Giap / My Khe Beach shoreline!
-  return 2025 + z * 0.24;
+  // North of Phạm Văn Đồng beach the coast swings east into the Sơn Trà peninsula
+  return 2025 + z * 0.24 + Math.max(0, -1480 - z) * 2.2;
 }
 
 export function addSmoothRampBox(
@@ -372,7 +381,7 @@ const GPS_NODES = {
   caurong_e: { x: 435, z: -20 },
   vvk_mid: { x: 1150, z: -55 },
   mykhe_vvk: { x: 1860, z: -90 },
-  mykhe_mid: { x: 1910, z: -420 },
+  mykhe_mid: { x: MYKHE_SPAWN.x, z: MYKHE_SPAWN.z },
   mykhe_pvd: { x: 1850, z: -1030 },
   mykhe_south: { x: 2150, z: 980 },
   songhan_w: { x: -315, z: -1188 },
@@ -504,6 +513,7 @@ export class MergedMapBuilder {
     for (const run of net.poleRuns) {
       for (const [x, z] of run) col.add(x, z, 0, 0.16, 4, 0.16, COLLISION_GROUPS.WALL);
     }
+    for (const c of this.parkedCars.cars) col.add(c.x, c.z, c.yaw, 2.15, 0.7, 0.88, COLLISION_GROUPS.WALL);
     // Sign posts are not rigid bodies: SignField knocks them over when the player drives into one
     for (const sg of net.signSpots) col.addFootprint(sg.x, sg.z, 0.08);
     this.streetColliders = col;
@@ -687,26 +697,87 @@ export class MergedMapBuilder {
     }
 
     // Coconut Palms along real Võ Nguyên Giáp / Mỹ Khê Beach
-    const palmCount = 85;
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6b4c3a, roughness: 0.9 });
-    const leafMat = new THREE.MeshStandardMaterial({ color: 0x16a34a, roughness: 0.72 });
-    const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.28, 0.44, 7.5, 6), trunkMat, palmCount);
-    const crowns = new THREE.InstancedMesh(new THREE.ConeGeometry(2.7, 2.9, 6), leafMat, palmCount);
+    // One every 19 m; position, lean and turn come from the index, so they are the same on every load
+    const palmCount = 170;
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x7a644e, roughness: 0.95 });
+    const leafMat = new THREE.MeshStandardMaterial({ color: 0x3f7d3a, roughness: 0.8, side: THREE.DoubleSide });
+    const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.16, 0.3, 7.5, 6), trunkMat, palmCount);
+    // Crown: 9 arching fronds, each a tapering strip folded along its midrib
+    const fronds = [];
+    for (let f = 0; f < 9; f++) {
+      const len = 3.4 + (f % 3) * 0.35;
+      const pos = [];
+      const idx = [];
+      const SEG = 5;
+      for (let k = 0; k <= SEG; k++) {
+        const t = k / SEG;
+        const r = len * t;
+        const y = 0.9 * Math.sin(t * 2.2) - 1.5 * t * t + (f % 2) * 0.25;
+        const half = 0.5 * Math.sin(Math.PI * Math.min(1, t * 0.9 + 0.1));
+        pos.push(r, y - 0.18, -half, r, y, 0, r, y - 0.18, half);
+        if (k < SEG) {
+          const o = k * 3;
+          idx.push(o, o + 3, o + 1, o + 1, o + 3, o + 4, o + 1, o + 4, o + 2, o + 2, o + 4, o + 5);
+        }
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      g.setIndex(idx);
+      g.rotateY((f / 9) * Math.PI * 2 + (f % 2) * 0.2);
+      g.computeVertexNormals();
+      fronds.push(g);
+    }
+    const crowns = new THREE.InstancedMesh(mergeGeometries(fronds), leafMat, palmCount);
     const dummy = new THREE.Object3D();
     for (let i = 0; i < palmCount; i++) {
-      const pz = -1750 + i * 38;
-      const px = getMyKheSandStartX(pz) - 8;
-      dummy.position.set(px, 3.75, pz);
+      const pz = -1750 + i * 19;
+      // Alternately on the green strip beside the road and on the edge of the sand
+      const px = getMyKheSandStartX(pz) + (i % 2 ? 6 : -8) + ((i * 7) % 5) * 0.5;
+      const ground = this.getElevationAt(px, pz);
+      dummy.scale.setScalar(1);
+      dummy.position.set(px, ground + 3.75, pz);
       dummy.rotation.set(0, i * 0.7, -0.06);
       dummy.updateMatrix();
       trunks.setMatrixAt(i, dummy.matrix);
 
-      dummy.position.set(px + 0.25, 7.8, pz);
+      dummy.position.set(px + 0.22, ground + 7.4, pz);
       dummy.rotation.set(0, i * 0.9, 0);
+      dummy.scale.setScalar(0.9 + ((i * 3) % 4) * 0.07);
       dummy.updateMatrix();
       crowns.setMatrixAt(i, dummy.matrix);
     }
+    dummy.scale.setScalar(1);
+    trunks.computeBoundingSphere();
+    crowns.computeBoundingSphere();
     this.horizonGroup.add(trunks, crowns);
+
+    // Beach umbrellas planted in the sand between the promenade and the waterline
+    const shade = new THREE.ConeGeometry(1.7, 0.75, 10, 1, true);
+    shade.translate(0, 2.2, 0);
+    const mast = new THREE.CylinderGeometry(0.035, 0.035, 2.6, 5);
+    mast.translate(0, 1.2, 0);
+    const umbrellaGeo = mergeGeometries([shade, mast]);
+    this.beachUmbrellaSpots = [];
+    for (let z = -1500; z <= 900; z += 13) {
+      for (const row of [0, 1]) {
+        const jitter = Math.sin(z * 12.9898 + row * 78.233) * 43758.5453;
+        const r = jitter - Math.floor(jitter);
+        this.beachUmbrellaSpots.push({ x: getMyKheSandStartX(z) + 26 + row * 17 + r * 5, z: z + row * 6.5 + r * 3, r });
+      }
+    }
+    const umbrellaMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85, side: THREE.DoubleSide });
+    const umbrellas = new THREE.InstancedMesh(umbrellaGeo, umbrellaMat, this.beachUmbrellaSpots.length);
+    const shadeColors = [0xef4444, 0x2563eb, 0xfacc15, 0xf8fafc, 0x10b981, 0xf97316];
+    const tint = new THREE.Color();
+    this.beachUmbrellaSpots.forEach((u, i) => {
+      dummy.position.set(u.x, this.getElevationAt(u.x, u.z) - 0.35, u.z);
+      dummy.rotation.set((u.r - 0.5) * 0.12, u.r * 6.28, (u.r - 0.5) * 0.1);
+      dummy.updateMatrix();
+      umbrellas.setMatrixAt(i, dummy.matrix);
+      umbrellas.setColorAt(i, tint.setHex(shadeColors[Math.floor(u.r * 97) % shadeColors.length]));
+    });
+    umbrellas.computeBoundingSphere();
+    this.horizonGroup.add(umbrellas);
   }
 
   async _loadSatelliteMosaic() {
@@ -752,7 +823,10 @@ export class MergedMapBuilder {
       const res = await fetch(assetUrl('/gis/danang_real_gis.json'));
       const gis = await res.json();
       this.gisData = gis;
-      this.roadNetwork = new RealRoadNetwork(this, gis.roads.concat(SYNTHETIC_ROADS));
+      this.roadNetwork = new RealRoadNetwork(this, gis.roads.concat(SYNTHETIC_ROADS), gis.buildings, REGIONS.map((r) => r.spawn));
+      this.parkedCars = buildParkedCars(this.roadNetwork.parkingLots, (x, z) => this.getElevationAt(x, z));
+      this.parkedCars.mesh.frustumCulled = false;
+      this.horizonGroup.add(this.parkedCars.mesh);
       for (const cb of this._roadNetworkListeners) cb(this.roadNetwork);
       this._buildMergedRealBuildings(gis.buildings);
       this.rowHouses = new RealRowHouses(
@@ -1033,6 +1107,10 @@ export class MergedMapBuilder {
       path.unshift({ x: GPS_NODES[cur].x, z: GPS_NODES[cur].z });
       cur = prev[cur];
     }
+    // The route ends on the region's spawn point, the same one the beacon, arrival check and teleport use
+    const goal = REGIONS.find((r) => r.id === targetRegionId)?.spawn;
+    const last = path[path.length - 1];
+    if (goal && last && Math.hypot(last.x - goal.x, last.z - goal.z) > 1) path.push({ x: goal.x, z: goal.z });
     return path;
   }
 
@@ -1063,9 +1141,9 @@ export class MergedMapBuilder {
       this.scene.fog = new THREE.FogExp2(0x0a1222, 0.0007);
       this.hemiLight.color.setHex(0x5b7db1);
       this.hemiLight.groundColor.setHex(0x0b101d);
-      this.hemiLight.intensity = 0.3;
+      this.hemiLight.intensity = 0.14;
       this.sunLight.color.setHex(0x8bb8ff);
-      this.sunLight.intensity = 0.55;
+      this.sunLight.intensity = 0.22;
       if (this.buildingMat) this.buildingMat.emissiveIntensity = 1.05;
       if (this.waterMat) this.waterMat.color.setHex(0x071a30);
     }
@@ -1079,11 +1157,29 @@ export class MergedMapBuilder {
   }
 
   updateChunks(playerPos) {
-    const radius = this.qualityProfile === 'high' ? 2200 : 1250;
+    const high = this.qualityProfile === 'high';
     for (const chunk of this.chunks.values()) {
-      const d = Math.hypot(chunk.userData.cx - playerPos.x, chunk.userData.cz - playerPos.z);
-      chunk.visible = d <= radius;
+      const u = chunk.userData;
+      if (high) {
+        this._showChunk(chunk, Math.hypot(u.cx - playerPos.x, u.cz - playerPos.z) <= 2200);
+        continue;
+      }
+      // Low profile: measured to the nearest edge of what the tile really holds, so a tile whose
+      // closest house is 800 m off is not drawn just because its centre is within range
+      if (u.boxed !== chunk.children.length) {
+        u.boxed = chunk.children.length;
+        u.box = new THREE.Box3().setFromObject(chunk);
+      }
+      const dx = Math.max(u.box.min.x - playerPos.x, 0, playerPos.x - u.box.max.x);
+      const dz = Math.max(u.box.min.z - playerPos.z, 0, playerPos.z - u.box.max.z);
+      this._showChunk(chunk, Math.hypot(dx, dz) <= 620);
     }
+  }
+
+  /** A tile coming into range is dithered in rather than switched on. */
+  _showChunk(chunk, visible) {
+    if (visible && chunk.userData.shown !== true) ditherFade.appear(chunk);
+    chunk.userData.shown = chunk.visible = visible;
   }
 
   update(dt, elapsed, playerPos) {

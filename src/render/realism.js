@@ -9,7 +9,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 const HDRI_BY_ATMOSPHERE = {
   day: { url: '/hdri/day_kloofendal_2k.hdr', envIntensity: 1.0, bgIntensity: 1.0, exposure: 1.0 },
   sunset: { url: '/hdri/sunset_belfast_2k.hdr', envIntensity: 0.55, bgIntensity: 0.7, exposure: 0.85 },
-  night: { url: '/hdri/night_satara_1k.hdr', envIntensity: 1.4, bgIntensity: 0.45, exposure: 1.0 },
+  night: { url: '/hdri/night_satara_1k.hdr', envIntensity: 0.3, bgIntensity: 0.14, exposure: 0.9 },
 };
 
 const textureLoader = new THREE.TextureLoader();

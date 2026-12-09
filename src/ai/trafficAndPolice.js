@@ -1,3 +1,4 @@
+import { attachVietnamPlates, fitPlateText, createDriverSilhouette, seatDriver, vietnamPlateNumber } from '../vehicle/carOccupants.js';
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import {
@@ -6,6 +7,8 @@ import {
   GARAGE_NORTH_POS,
   GARAGE_POS,
   getHanRiverEdges,
+  SONG_HAN_PIVOT,
+  WATER_LEVEL,
 } from '../world/mergedMapBuilder.js';
 import {
   createCarDriverFigure,
@@ -14,6 +17,8 @@ import {
 import {
   buildNormalizedCarInstance,
   optimizeCarHolder,
+  AI_CAR_LOD,
+  POLICE_CAR_LOD,
   CAR_BRANDS,
   loadCarGltf,
   loadCarModelForSpec,
@@ -23,19 +28,26 @@ import { TrafficRoutes } from './trafficRoutes.js';
 const AI_SOLID_RADIUS = 70; // AI vehicles collide with houses/trees/poles this close to the player
 const STUCK_SPEED = 1.5 / 3.6;
 const STUCK_TIME = 4.5;
+const GATE_CELL = 40;
+const GATE_BRAKE_M = 16; // AI starts braking for a stop line this far out
+const SWING_HALF_SPAN = 41; // Cầu Sông Hàn swing span, measured from its pivot
+const SWING_WAIT_OUTER = 78; // vehicles heading for the span hold inside this radius
 
+// The Cầu Rồng legs run on the deck's own centreline, (-365, 6.2) to (435, -20.3): the dragon's
+// plinths stand in the median between the two directions.
 // Real Đà Nẵng GPS traffic loops + QL1A Núi Thành two-way highway corridor
 const TRAFFIC_LOOPS = [
   // 0: Cầu Rồng <-> Trần Hưng Đạo <-> Cầu Sông Hàn <-> Bạch Đằng
   [
-    [-365, 8],
-    [435, -18],
+    [-365, 6.2],
+    [435, -20.3],
     [265, -1264],
     [-325, -1188],
   ],
   // 1: Cầu Rồng <-> Võ Văn Kiệt <-> Võ Nguyên Giáp (Mỹ Khê) <-> Phạm Văn Đồng <-> Cầu Sông Hàn <-> Bạch Đằng
   [
-    [-365, 10],
+    [-365, 6.2],
+    [435, -20.3],
     [1860, -88],
     [1835, -1030],
     [262, -1266],
@@ -47,8 +59,8 @@ const TRAFFIC_LOOPS = [
     [665, 1136],
     [2210, 960],
     [1865, -88],
-    [435, -18],
-    [-365, 8],
+    [435, -20.3],
+    [-365, 6.2],
     [-465, 680],
   ],
   // 3: Trục Nguyễn Văn Linh (Sân bay <-> Cầu Rồng <-> Hải Châu)
@@ -79,6 +91,19 @@ const TRAFFIC_LOOPS = [
     [-1495, 1844.0],
   ],
 ];
+
+// QL1A lanes, metres to the right of the traffic loop line of each carriageway
+// Pursuit: centre-to-centre gap a cruiser keeps behind a car that stands still
+export const SPAWN_CLEAR_RADIUS = 4;
+const CSGT_STOP_GAP = 8;
+const CSGT_BRAKE = 6; // m/s²
+const CSGT_QUEUE_GAP = 7; // between two cruisers, centre to centre
+const CSGT_QUEUE_LANE = 2.6; // half-width of the path a cruiser has to find clear
+const CSGT_PIT_CLOSING = 4; // m/s
+const CSGT_STANDING_SPEED = 1.5; // m/s
+const HW_LEFT_LANE = -3.2;
+const HW_RIGHT_LANE = 0.9;
+const HW_MOTO_LANE = 5.0;
 
 let sharedSedanBodyGeo = null;
 let sharedSedanCabinGeo = null;
@@ -117,9 +142,7 @@ function createPlateTexture(text = '43A-686.86', bg = '#f8fafc', fg = '#0f172a')
   ctx.lineWidth = 5;
   ctx.strokeRect(3, 3, 250, 58);
   ctx.fillStyle = fg;
-  ctx.font = 'bold 33px "Segoe UI", Arial, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
+  fitPlateText(ctx, text, 33, 222);
   ctx.fillText(text, 128, 34);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -252,6 +275,7 @@ export function createAuthenticCsgtLightbar(barSpanZ = 1.08) {
     metalness: 0.05,
     transparent: true,
     opacity: 0.55,
+    depthWrite: false,
     clearcoat: 1.0,
   });
   const clearBlueShellMat = new THREE.MeshPhysicalMaterial({
@@ -260,6 +284,7 @@ export function createAuthenticCsgtLightbar(barSpanZ = 1.08) {
     metalness: 0.05,
     transparent: true,
     opacity: 0.55,
+    depthWrite: false,
     clearcoat: 1.0,
   });
 
@@ -343,6 +368,9 @@ export function createAuthenticCsgtLightbar(barSpanZ = 1.08) {
 
   const lightBeacon = new THREE.PointLight(0x3b82f6, 0, 22, 1.6);
   lightBeacon.position.set(0, 0.35, 0);
+  // Hidden lights are not counted by the renderer: a cruiser turning up must not change the
+  // light count, which would recompile every lit shader in view
+  lightBeacon.visible = false;
   barGroup.add(lightBeacon);
 
   return {
@@ -365,8 +393,17 @@ export function attachRaycastClampedCsgtKit(
   unitIndex = 0,
   hasBuiltInLightbar = false
 ) {
+  // Measure in the cruiser's own frame: the pool may already have moved it into the world
+  const savedPos = parentGroup.position.clone();
+  const savedQuat = parentGroup.quaternion.clone();
+  parentGroup.position.set(0, 0, 0);
+  parentGroup.quaternion.identity();
   parentGroup.updateMatrixWorld(true);
-  carHolder.updateMatrixWorld(true);
+  const restorePose = () => {
+    parentGroup.position.copy(savedPos);
+    parentGroup.quaternion.copy(savedQuat);
+    parentGroup.updateMatrixWorld(true);
+  };
   const box = new THREE.Box3().setFromObject(carHolder);
   const size = box.getSize(new THREE.Vector3());
   const center = box.getCenter(new THREE.Vector3());
@@ -468,6 +505,7 @@ export function attachRaycastClampedCsgtKit(
   }
 
   parentGroup.add(kitGroup);
+  restorePose();
   return { kitGroup, lightRefs };
 }
 
@@ -529,6 +567,21 @@ function getSharedCarGeometries() {
     tireGeo: sharedWheelTireGeo,
     rimGeo: sharedWheelRimGeo,
   };
+}
+
+const NEAR_LOD_M = 30;
+const AI_GLASS_OPACITY = 0.85;
+
+/** AI car level of detail: the full model within 30 m, a single flat-coloured mesh beyond. */
+export function setCarLod(group, dist) {
+  const lod = group.userData.lod;
+  if (!lod?.farMesh) return;
+  // 3 m of hysteresis so a car pacing the player at the threshold does not flicker
+  const near = lod.near ? dist < NEAR_LOD_M + 3 : dist < NEAR_LOD_M;
+  if (near === lod.near) return;
+  lod.near = near;
+  lod.nearGroup.visible = near;
+  lod.farMesh.visible = !near;
 }
 
 export function createVehicleMesh(kind, colorHex, index = 0) {
@@ -593,6 +646,7 @@ export function createVehicleMesh(kind, colorHex, index = 0) {
       roughness: 0.08,
       transparent: true,
       opacity: 0.60,
+      depthWrite: false,
     });
 
     const lowerBody = new THREE.Mesh(new THREE.BoxGeometry(7.6, 1.35, 2.38), busMat);
@@ -670,6 +724,7 @@ export function createVehicleMesh(kind, colorHex, index = 0) {
       roughness: 0.1,
       transparent: true,
       opacity: 0.58,
+      depthWrite: false,
     });
 
     const cab = new THREE.Mesh(new THREE.BoxGeometry(2.05, 2.0, 2.2), cabMat);
@@ -776,139 +831,31 @@ export function createVehicleMesh(kind, colorHex, index = 0) {
       lightBeacon: initBar.lightBeacon,
     };
 
-    const useFactoryPoliceSedan = index % 3 !== 1; // 2/3 dedicated Police Sedan GLB, 1/3 Mercedes G63 CSGT SUV!
-    if (useFactoryPoliceSedan) {
-      loadCarGltf('/models/oc_police_car.glb')
-        .then((gltf) => {
-          const clone = gltf.scene.clone(true);
-          const orient = new THREE.Group();
-          orient.rotation.y = Math.PI / 2; // native +Z forward -> +X forward!
-          orient.scale.setScalar(1.03);
-          orient.add(clone);
-          orient.updateMatrixWorld(true);
-
-          const box = new THREE.Box3().setFromObject(orient);
-          const ctr = box.getCenter(new THREE.Vector3());
-          orient.position.set(-ctr.x, 0.02 - box.min.y, -ctr.z);
-          orient.updateMatrixWorld(true);
-
-          let lensA = null;
-          let lensB = null;
-          const whitePaint = new THREE.MeshPhysicalMaterial({
-            color: 0xf8fafc,
-            metalness: 0.32,
-            roughness: 0.16,
-            clearcoat: 1.0,
-          });
-          const csgtBlueAccent = new THREE.MeshPhysicalMaterial({
-            color: 0x1d4ed8,
-            metalness: 0.4,
-            roughness: 0.22,
-            clearcoat: 0.9,
-          });
-          const redLensMat = new THREE.MeshBasicMaterial({ color: 0xff1e1e });
-          const blueLensMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
-
-          clone.traverse((child) => {
-            if (!child.isMesh) return;
-            child.castShadow = true;
-            child.receiveShadow = true;
-            const mName = (child.material?.name || '').toLowerCase();
-            const cName = (child.name || '').toLowerCase();
-
-            if (mName.includes('paint_police')) {
-              child.material = whitePaint;
-            } else if (mName.includes('livery_accent')) {
-              child.material = csgtBlueAccent;
-            } else if (mName.includes('livery_letter')) {
-              child.visible = false; // hide foreign text so Vietnamese CSGT livery shines cleanly!
-            }
-            if (cName.includes('lightbarlensa')) {
-              child.material = redLensMat;
-              lensA = child;
-            } else if (cName.includes('lightbarlensb')) {
-              child.material = blueLensMat;
-              lensB = child;
-            }
-          });
-
-          group.remove(fallbackCarHolder);
-          group.add(orient);
-
-          // Clamp Vietnamese CSGT door decals, hood shield & blue 43A government plates flush via Raycaster!
-          attachRaycastClampedCsgtKit(group, orient, index, true);
-
-          // Attach optical strobe corona sprites directly to the factory 3D roof lightbar lenses!
-          const glowTex = getStrobeGlowTexture();
-          const rFlare = new THREE.Sprite(
-            new THREE.SpriteMaterial({
-              map: glowTex,
-              color: 0xff1a1a,
-              blending: THREE.AdditiveBlending,
-              transparent: true,
-              depthWrite: false,
-            })
-          );
-          const bFlare = new THREE.Sprite(
-            new THREE.SpriteMaterial({
-              map: glowTex,
-              color: 0x0099ff,
-              blending: THREE.AdditiveBlending,
-              transparent: true,
-              depthWrite: false,
-            })
-          );
-          rFlare.scale.set(0.85, 0.55, 1);
-          bFlare.scale.set(0.85, 0.55, 1);
-
-          const invGroup = new THREE.Matrix4().copy(group.matrixWorld).invert();
-          if (lensA && lensB) {
-            const cA = new THREE.Box3().setFromObject(lensA).getCenter(new THREE.Vector3()).applyMatrix4(invGroup);
-            const cB = new THREE.Box3().setFromObject(lensB).getCenter(new THREE.Vector3()).applyMatrix4(invGroup);
-            rFlare.position.copy(cA).add(new THREE.Vector3(0, 0.03, 0));
-            bFlare.position.copy(cB).add(new THREE.Vector3(0, 0.03, 0));
-          } else {
-            rFlare.position.set(-0.08, 1.56, -0.34);
-            bFlare.position.set(-0.08, 1.56, 0.34);
-          }
-          const beacon = new THREE.PointLight(0x3b82f6, 0, 22, 1.6);
-          beacon.position.set(-0.08, 1.82, 0);
-          group.add(rFlare, bFlare, beacon);
-
-          strobeCtrl.redMat = redLensMat;
-          strobeCtrl.blueMat = blueLensMat;
-          strobeCtrl.redFlare = rFlare;
-          strobeCtrl.blueFlare = bFlare;
-          strobeCtrl.lightBeacon = beacon;
-        })
-        .catch(() => {});
-    } else {
-      // Mercedes-AMG G63 CSGT Special Patrol SUV with 0.000m Raycast-Clamped Roof Lightbar & Door Livery!
-      const baseSpec = CAR_BRANDS.find((b) => b.id === 'mercedes') || CAR_BRANDS[1];
-      const csgtSuvSpec = {
-        ...baseSpec,
-        defaultColor: 0xf8fafc,
-        groundOffsetY: 0.02,
-      };
-      loadCarGltf(csgtSuvSpec.url)
-        .then((gltf) => {
-          const built = optimizeCarHolder(
-            buildNormalizedCarInstance(gltf, csgtSuvSpec),
-            `${csgtSuvSpec.url}|police`
-          );
-          group.remove(fallbackCarHolder);
-          group.add(built.holder);
-          const { lightRefs } = attachRaycastClampedCsgtKit(group, built.holder, index, false);
-          if (lightRefs) {
-            strobeCtrl.redMat = lightRefs.redEmitterMat;
-            strobeCtrl.blueMat = lightRefs.blueEmitterMat;
-            strobeCtrl.redFlare = lightRefs.redFlare;
-            strobeCtrl.blueFlare = lightRefs.blueFlare;
-            strobeCtrl.lightBeacon = lightRefs.lightBeacon;
-          }
-        })
-        .catch(() => {});
-    }
+    // 2/3 patrol sedans, 1/3 Mercedes G63 special patrol SUVs, both wearing the CSGT kit
+    const patrolSpec = CAR_BRANDS.find((b) => b.id === (index % 3 !== 1 ? 'csgt_police' : 'mercedes')) || CAR_BRANDS[1];
+    loadCarModelForSpec(patrolSpec)
+      .then(({ gltf, spec: modelSpec }) => {
+        const built = optimizeCarHolder(
+          buildNormalizedCarInstance(gltf, { ...modelSpec, defaultColor: 0xf8fafc, groundOffsetY: 0.02, glassOpacity: AI_GLASS_OPACITY }),
+          `${patrolSpec.id}|police`,
+          POLICE_CAR_LOD
+        );
+        seatDriver(built.holder.userData.nearGroup, createDriverSilhouette(), patrolSpec);
+        group.add(built.holder);
+        group.remove(fallbackCarHolder);
+        group.userData.lod = { ...built.holder.userData, near: null };
+        setCarLod(group, 0);
+        group.userData.modelReady = true;
+        const { lightRefs } = attachRaycastClampedCsgtKit(group, built.holder, index, false);
+        if (lightRefs) {
+          strobeCtrl.redMat = lightRefs.redEmitterMat;
+          strobeCtrl.blueMat = lightRefs.blueEmitterMat;
+          strobeCtrl.redFlare = lightRefs.redFlare;
+          strobeCtrl.blueFlare = lightRefs.blueFlare;
+          strobeCtrl.lightBeacon = lightRefs.lightBeacon;
+        }
+      })
+      .catch((err) => console.warn('Police model failed to load:', err));
 
     return { group, strobeCtrl };
   }
@@ -919,10 +866,22 @@ export function createVehicleMesh(kind, colorHex, index = 0) {
   if (chosenBrand) {
     loadCarModelForSpec(chosenBrand)
       .then(({ gltf, spec: modelSpec }) => {
-        const aiCarSpec = { ...modelSpec, defaultColor: colorHex, groundOffsetY: 0.02 };
-        const built = optimizeCarHolder(buildNormalizedCarInstance(gltf, aiCarSpec), `${chosenBrand.id}|ai`);
-        group.remove(fallbackCarHolder);
+        const aiCarSpec = { ...modelSpec, defaultColor: colorHex, groundOffsetY: 0.02, glassOpacity: AI_GLASS_OPACITY };
+        const built = optimizeCarHolder(buildNormalizedCarInstance(gltf, aiCarSpec), `${chosenBrand.id}|ai`, AI_CAR_LOD);
+        // Close-range extras: a driver outline behind the dark glass and Đà Nẵng plates
+        const near = built.holder.userData.nearGroup;
+        seatDriver(near, createDriverSilhouette(), chosenBrand);
+        attachVietnamPlates(near, vietnamPlateNumber(index + 1), {
+          height: (chosenBrand.plateY ?? -0.15) - chosenBrand.groundOffsetY,
+          groundY: aiCarSpec.groundOffsetY,
+          frontHeight: chosenBrand.procedural === 'truck' ? 0.72 : null,
+          scale: chosenBrand.plateScale ?? 1,
+          tailLamps: chosenBrand.tailLamps,
+        });
         group.add(built.holder);
+        group.remove(fallbackCarHolder);
+        group.userData.lod = { ...built.holder.userData, near: null };
+        setCarLod(group, 0);
 
         // Raycast-clamped glowing TAXI roof sign on Mai Linh Green / Tiên Sa Yellow taxis!
         const isTaxi = colorHex === 0x16a34a || colorHex === 0xfacc15;
@@ -943,11 +902,76 @@ export function createVehicleMesh(kind, colorHex, index = 0) {
   return { group };
 }
 
+const POLICE_SPAWN_MIN = 75;
+// After R: seconds of protection, and the radius inside which cruisers hold still
+const RESET_GUARD_S = 3;
+const RESET_GUARD_RADIUS = 25;
+// Stars fade when the player stays clean
+const WANTED_QUIET_S = 12;
+const WANTED_STAR_S = 10;
+
 export class TrafficAndPoliceSystem {
   constructor(mapBuilder, audio) {
     this.map = mapBuilder;
     this.scene = mapBuilder.scene;
     this.world = mapBuilder.world;
+    // Car-on-car box contacts resolve inside the solver; clamp right after every substep so a light
+    // touch cannot throw either car upwards or roll it before the next frame gets to damp it
+    this.world.addEventListener('postStep', () => {
+      // A shunted cruiser slides and turns but stays flat on its wheels
+      for (const p of this.policePool) {
+        if (!p.active || !(p.knockedTimer > 0)) continue;
+        const q = p.body.quaternion;
+        p.yaw = Math.atan2(2 * (q.w * q.y - q.x * q.z), 1 - 2 * (q.y * q.y + q.z * q.z));
+        q.setFromEuler(0, p.yaw, 0);
+        p.body.angularVelocity.x = 0;
+        p.body.angularVelocity.z = 0;
+        // ...and on the ground: its wheels are never more than a hand above the road
+        const ride = p.body.position.y - this.map.getElevationAt(p.body.position.x, p.body.position.z);
+        if (ride > 0.2) {
+          p.body.position.y -= ride - 0.2;
+          if (p.body.velocity.y > 0) p.body.velocity.y = 0;
+        }
+      }
+      // After R the cruisers around the player are parked, whatever runs into them
+      if (this.resetGuard > 0) {
+        for (const p of this.policePool) {
+          if (!p.active || !p.held) continue;
+          p.body.velocity.x = 0;
+          p.body.velocity.z = 0;
+        }
+      }
+      if (!(this.playerBumpTimer > 0)) {
+        if (this.bumpRide != null) {
+          this.bumpRide = null;
+          for (const u of this.trafficPool) u.bumpRide = null;
+          for (const u of this.policePool) u.bumpRide = null;
+        }
+        return;
+      }
+      const settle = (b) => {
+        if (b.velocity.y > 0.6) b.velocity.y = 0.6;
+        b.angularVelocity.x *= 0.5;
+        b.angularVelocity.z *= 0.5;
+      };
+      // Overlapping boxes also separate upwards: neither car may climb onto the one it touched
+      const hold = (b, owner) => {
+        settle(b);
+        const ride = b.position.y - this.map.getElevationAt(b.position.x, b.position.z);
+        if (owner.bumpRide == null) owner.bumpRide = ride;
+        else if (ride > owner.bumpRide + 0.12) {
+          b.position.y -= ride - owner.bumpRide - 0.12;
+          if (b.velocity.y > 0) b.velocity.y = 0;
+        }
+      };
+      if (this.playerBody) hold(this.playerBody, this);
+      for (const pool of [this.trafficPool, this.policePool]) {
+        for (const u of pool) {
+          if (u.active && u.knockedTimer > 0) hold(u.body, u);
+          else u.bumpRide = null;
+        }
+      }
+    });
     this.groundMaterial = mapBuilder.groundMaterial;
     this.audio = audio;
 
@@ -974,13 +998,17 @@ export class TrafficAndPoliceSystem {
     this.heatPoints = 0;
     this.evadeTimer = 0;
     this.isEvading = false;
+    this.quietTimer = 0;
+    this.resetGuard = 0;
+    this.playerPrevVel = new CANNON.Vec3();
+    this.shovedTimer = 0;
     this.nearestPoliceDist = Infinity;
     this.cash = 0;
     this.recycleCursor = 0;
     this.recycleTimer = 0;
 
     this.routes = null; // per loop: { 1: forward route, -1: reverse route } along real streets
-    this.stats = { frontBrakes: 0, avoidSteers: 0, stuckReversals: 0, stuckRespawns: 0, spawnRejected: 0, routedLoops: 0 };
+    this.stats = { frontBrakes: 0, avoidSteers: 0, stuckReversals: 0, stuckRespawns: 0, spawnRejected: 0, routedLoops: 0, policeSpawns: 0, policeSpawnBlocked: 0, boxHolds: 0, wrongWaySeconds: 0, wrongWayRespawns: 0 };
 
     this.onWantedChanged = null;
     this.onEventBanner = null;
@@ -1159,6 +1187,7 @@ export class TrafficAndPoliceSystem {
         body.position.set(-4200 - i * 40, -85, -4200 - i * 25);
         body.collisionResponse = false;
       }
+      body.isCsgt = true;
       this.world.addBody(body);
 
       const pUnit = {
@@ -1229,8 +1258,157 @@ export class TrafficAndPoliceSystem {
     return moto ? Math.max(1.2, Math.min(halfW - 0.9, 5.0)) : Math.max(1.0, Math.min(halfW * 0.5, 2.6));
   }
 
+  /**
+   * QL1A open road: cruise at 70–95 km/h by vehicle class, keep right, pull out to pass slower
+   * traffic and move back over for anything faster coming up behind. Returns the speed and a
+   * steering point 28 m ahead on the chosen lane.
+   */
+  _highwayDrive(u, from, dx, dz, segLen, playerCar, dt) {
+    const pos = u.body.position;
+    const moto = u.kind === 'moto';
+    const cruise = (moto ? 70 + (u.id % 3) * 2 : u.kind === 'car' ? 78 + (u.id % 5) * 4.25 : 70 + (u.id % 3) * 4) / 3.6;
+    const along = (pos.x - from[0]) * dx + (pos.z - from[1]) * dz;
+    const lat = (pos.x - from[0]) * -dz + (pos.z - from[1]) * dx; // + is the right-hand side
+    const LANE = moto ? [HW_MOTO_LANE, HW_MOTO_LANE] : [HW_RIGHT_LANE, HW_LEFT_LANE];
+    if (u.hwLane === undefined) u.hwLane = moto || lat > (HW_RIGHT_LANE + HW_LEFT_LANE) / 2 ? 0 : 1;
+
+    // Nearest vehicle ahead/behind in each lane of this carriageway: [gap, speed]
+    const ahead = [[Infinity, 0], [Infinity, 0]];
+    const behind = [[Infinity, 0], [Infinity, 0]];
+    const see = (ox, oz, speed) => {
+      const a = (ox - pos.x) * dx + (oz - pos.z) * dz;
+      if (Math.abs(a) > 90) return;
+      const l = (ox - from[0]) * -dz + (oz - from[1]) * dx;
+      for (let k = 0; k < 2; k++) {
+        if (Math.abs(l - LANE[k]) > 2.3) continue; // half a 4.1 m lane + what a car body overhangs
+        if (a > 0 && a < ahead[k][0]) ahead[k] = [a, speed];
+        if (a <= 0 && -a < behind[k][0]) behind[k] = [-a, speed];
+      }
+    };
+    for (const pool of [this.trafficPool, this.policePool]) {
+      for (const o of pool) {
+        if (o === u || !o.active || Math.cos(o.yaw) * dx - Math.sin(o.yaw) * dz < 0.5) continue;
+        see(o.body.position.x, o.body.position.z, o.currentSpeed ?? 0);
+      }
+    }
+    const pv = playerCar.chassisBody.velocity;
+    see(playerCar.chassisBody.position.x, playerCar.chassisBody.position.z, pv.x * dx + pv.z * dz);
+
+    if (!moto) {
+      u.hwHold = Math.max(0, (u.hwHold || 0) - dt);
+      const roomIn = (k) => ahead[k][0] > 14 && behind[k][0] > 10 + Math.max(0, behind[k][1] - u.currentSpeed) * 1.5;
+      if (u.hwHold === 0) {
+        const slowAhead = ahead[0][0] < 55 && ahead[0][1] < cruise - 1.5;
+        const pressed = behind[1][0] < 35 && behind[1][1] > u.currentSpeed + 1;
+        if (u.hwLane === 0 && slowAhead && roomIn(1) && !(ahead[1][0] < 55 && ahead[1][1] < cruise - 1.5)) {
+          u.hwLane = 1;
+          u.hwHold = 2.5;
+          this.stats.hwOvertakes = (this.stats.hwOvertakes || 0) + 1;
+        } else if (u.hwLane === 1 && roomIn(0) && (pressed || !slowAhead)) {
+          u.hwLane = 0;
+          u.hwHold = 2.5;
+          if (pressed) this.stats.hwYields = (this.stats.hwYields || 0) + 1;
+        }
+      }
+    }
+    const lane = LANE[u.hwLane];
+    u.hwOffset = u.hwOffset === undefined ? lat : u.hwOffset + Math.sign(lane - u.hwOffset) * Math.min(Math.abs(lane - u.hwOffset), 1.7 * dt);
+
+    // Hold a gap of 8 m + 0.7 s behind the vehicle ahead in the lane being driven
+    let spd = cruise;
+    let leaderSpeed = null;
+    for (let k = 0; k < 2; k++) {
+      if (Math.abs(u.hwOffset - LANE[k]) > 1.6 && Math.abs(lat - LANE[k]) > 1.6) continue;
+      const [gap, speed] = ahead[k];
+      if (gap === Infinity) continue;
+      const want = Math.max(0, speed + (gap - 8 - 0.7 * u.currentSpeed) * 0.6);
+      if (want < spd) {
+        spd = want;
+        leaderSpeed = speed;
+      }
+    }
+    // Slow for the turn at the end of the carriageway
+    spd = Math.min(spd, Math.max(7, (segLen - along) * 0.4));
+    const reach = Math.min(along + 28, segLen);
+    return {
+      spd,
+      leaderSpeed,
+      tx: from[0] + dx * reach - dz * u.hwOffset,
+      tz: from[1] + dz * reach + dx * u.hwOffset,
+    };
+  }
+
   _blocked(x, z, r) {
     return Boolean(this.map.streetColliders?.wallHit(x, z, r));
+  }
+
+  /**
+   * Nearest traffic waypoint a rescued car can be put on: dry (above the water by 0.5 m), 1.5 m
+   * clear of walls, trees and other vehicles. Returns null when nothing qualifies within reach.
+   */
+  nearestRescuePoint(pos, reach = 700) {
+    const found = [];
+    TRAFFIC_LOOPS.forEach((loop, idx) => {
+      const pts = this.routes?.[idx]?.[1] ?? loop;
+      for (let i = 0; i < pts.length; i++) {
+        const d = Math.hypot(pts[i][0] - pos.x, pts[i][1] - pos.z);
+        if (d < reach) found.push({ d, pts, i });
+      }
+    });
+    found.sort((a, b) => a.d - b.d);
+    for (const { pts, i } of found) {
+      const [x, z] = pts[i];
+      const y = this.map.getElevationAt(x, z);
+      if (y <= WATER_LEVEL + 0.5 || this.map.getSurfaceType(x, z) === 'Water') continue;
+      // Never onto the Sông Hàn swing span: it may be turned away from the road
+      if (Math.hypot(x - SONG_HAN_PIVOT.x, z - SONG_HAN_PIVOT.z) < SWING_HALF_SPAN + 6) continue;
+      if (this._blocked(x, z, 1.5)) continue;
+      const taken = [...this.trafficPool, ...this.policePool].some(
+        (u) => u.active && Math.hypot(u.body.position.x - x, u.body.position.z - z) < 4.6 + 1.5
+      );
+      if (taken) continue;
+      const n = pts[(i + 1) % pts.length];
+      return { x, y, z, yaw: Math.atan2(-(n[1] - z), n[0] - x) };
+    }
+    return null;
+  }
+
+  /**
+   * Where a teleport to (x, z) really puts the car: the nearest free right-hand lane spot, facing
+   * along the lane. Falls back to a traffic waypoint, then to the asked point itself.
+   */
+  snapToNearestRoadLane(x, z) {
+    const free = (sx, sz) =>
+      this.map.getElevationAt(sx, sz) > WATER_LEVEL + 0.5 &&
+      this.map.getSurfaceType(sx, sz) !== 'Water' &&
+      Math.hypot(sx - SONG_HAN_PIVOT.x, sz - SONG_HAN_PIVOT.z) > SWING_HALF_SPAN + 6 &&
+      !this._blocked(sx, sz, 1.5) &&
+      ![...this.trafficPool, ...this.policePool].some(
+        (u) => u.active && Math.hypot(u.body.position.x - sx, u.body.position.z - sz) < 4.6 + 1.5
+      );
+    const spots = this.map.roadNetwork?.laneSpotsNear(x, z) ?? [];
+    // First choice: an empty lane, nothing solid and no vehicle within SPAWN_CLEAR_RADIUS of the
+    // spot. Where no lane is that open, the car footprint alone has to be free.
+    for (const open of [true, false]) {
+      for (const s of spots) {
+        if (open && (this._blocked(s.x, s.z, SPAWN_CLEAR_RADIUS) || this.vehicleWithin(s.x, s.z, SPAWN_CLEAR_RADIUS))) continue;
+        // The whole car footprint has to be free, not only its centre
+        if (![-2.2, 0, 2.2].every((d) => free(s.x + s.tx * d, s.z + s.tz * d))) continue;
+        // Not on a ramp: the parked car would roll away
+        if (Math.abs(this.map.getElevationAt(s.x + s.tx * 2.2, s.z + s.tz * 2.2) - this.map.getElevationAt(s.x - s.tx * 2.2, s.z - s.tz * 2.2)) > 0.08) continue;
+        return { clear: open, x: s.x, y: this.map.getElevationAt(s.x, s.z), z: s.z, yaw: Math.atan2(-s.tz, s.tx), source: 'lane', road: s.road.name, lane: s };
+      }
+    }
+    const wp = this.nearestRescuePoint({ x, z }, 1500);
+    if (wp) return { ...wp, source: 'waypoint' };
+    return { x, y: this.map.getElevationAt(x, z), z, yaw: 0, source: 'raw' };
+  }
+
+  /** True when any part of an active AI vehicle is within `r` of the point (bodies taken as 2.6 m circles). */
+  vehicleWithin(x, z, r) {
+    return [...this.trafficPool, ...this.policePool].some(
+      (u) => u.active && Math.hypot(u.body.position.x - x, u.body.position.z - z) < r + 2.6
+    );
   }
 
   /** Builds street-following routes once the road network and its colliders exist. */
@@ -1248,6 +1426,13 @@ export class TrafficAndPoliceSystem {
       return { 1: planner.route(loop), [-1]: planner.route([...loop].reverse()).reverse() };
     });
     this.stats.blockedLegs = planner.blockedLegs;
+    // Junction stop lines, bucketed for the per-frame lookup
+    this.gateGrid = new Map();
+    for (const g of this.map.roadNetwork.stopGates()) {
+      const key = Math.floor(g.x / GATE_CELL) * 100000 + Math.floor(g.z / GATE_CELL);
+      if (!this.gateGrid.has(key)) this.gateGrid.set(key, []);
+      this.gateGrid.get(key).push(g);
+    }
     // Waypoint scan: metres of route centre line inside a house/tree/pole footprint, before and after
     const blockedMetres = (pts) => {
       let hit = 0;
@@ -1353,7 +1538,9 @@ export class TrafficAndPoliceSystem {
       u.wpIdx = wpIdx;
       u.laneOffset = probe.laneOffset;
       u.yaw = Math.atan2(-segDz, segDx);
-      u.currentSpeed = u.baseSpeed * 0.85;
+      u.currentSpeed = (loopIdx === 6 ? 20 : u.baseSpeed) * 0.85;
+      u.hwLane = undefined;
+      u.hwOffset = undefined;
       u.stuckTimer = 0;
       u.reverseTimer = 0;
       u.stuckCount = 0;
@@ -1389,7 +1576,10 @@ export class TrafficAndPoliceSystem {
         const dz = other.body.position.z - pos.z;
         const ahead = dx * fx + dz * fz;
         if (ahead < 0 || ahead > nose + 7.5) continue;
-        if (Math.abs(dx * fz - dz * fx) >= width + 0.5) continue;
+        // A motorbike held at a light queues behind whatever already waits there, across the
+        // whole carriageway side: it does not filter past the cars to the front
+        const queueing = u.kind === 'moto' && u.atLight && Math.abs(other.currentSpeed ?? 0) < 1.5 && Math.cos((other.yaw || 0) - u.yaw) > 0.7;
+        if (Math.abs(dx * fz - dz * fx) >= (queueing ? 6.5 : width + 0.5)) continue;
         // Queueing behind traffic is a normal stop; nose to nose is a jam to recover from
         return Math.cos((other.yaw || 0) - u.yaw) > 0 ? 'follow' : 'wall';
       }
@@ -1426,17 +1616,52 @@ export class TrafficAndPoliceSystem {
     unit.mesh.visible = true;
     unit.body.collisionResponse = true;
     unit.knockedTimer = 0;
-    const angle = Math.random() * Math.PI * 2;
-    let sx = Math.max(-1800, Math.min(2150, playerPos.x + Math.cos(angle) * (115 + unit.id * 12)));
-    let sz = Math.max(-2200, Math.min(1920, playerPos.z + Math.sin(angle) * (115 + unit.id * 12)));
-    const [rW, rE] = getHanRiverEdges(sz);
-    if (sx > rW - 14 && sx < rE + 14) {
-      sx = sx < (rW + rE) * 0.5 ? rW - 34 : rE + 34;
+    // A cruiser appears at least 75 m away, on ground its whole footprint fits on, clear of other cars
+    let sx = 0;
+    let sz = 0;
+    let found = false;
+    for (let attempt = 0; attempt < 24; attempt++) {
+      const angle = Math.random() * Math.PI * 2;
+      const range = Math.max(POLICE_SPAWN_MIN, 115 + unit.id * 12 - attempt * 3) + (attempt % 4) * 14;
+      sx = Math.max(-1800, Math.min(2150, playerPos.x + Math.cos(angle) * range));
+      sz = Math.max(-2200, Math.min(1920, playerPos.z + Math.sin(angle) * range));
+      const [rW, rE] = getHanRiverEdges(sz);
+      if (sx > rW - 14 && sx < rE + 14) {
+        sx = sx < (rW + rE) * 0.5 ? rW - 34 : rE + 34;
+      }
+      if (Math.hypot(sx - playerPos.x, sz - playerPos.z) < POLICE_SPAWN_MIN) continue;
+      if (this._blocked(sx, sz, 2.6)) {
+        this.stats.spawnRejected++;
+        continue;
+      }
+      const taken = (other) =>
+        other !== unit && other.active && Math.hypot(other.body.position.x - sx, other.body.position.z - sz) < 14;
+      if (this.trafficPool.some(taken) || this.policePool.some(taken)) {
+        this.stats.spawnRejected++;
+        continue;
+      }
+      found = true;
+      break;
+    }
+    // No free spot this frame: stay parked, the next frame samples again
+    if (!found) {
+      this._parkUnit(unit, true);
+      return false;
     }
     const sy = this.map.getElevationAt(sx, sz) + 0.08;
     unit.body.position.set(sx, sy, sz);
     unit.body.velocity.set(0, 0, 0);
+    unit.body.angularVelocity.set(0, 0, 0);
     unit.yaw = Math.atan2(-(playerPos.z - sz), playerPos.x - sx);
+    unit.currentSpeed = 0;
+    unit.body.quaternion.setFromEuler(0, unit.yaw, 0);
+    unit.mesh.position.copy(unit.body.position);
+    unit.mesh.quaternion.copy(unit.body.quaternion);
+    const st = this.stats;
+    st.policeSpawns++;
+    st.policeSpawnMin = Math.min(st.policeSpawnMin ?? Infinity, Math.hypot(sx - playerPos.x, sz - playerPos.z));
+    if (this._blocked(sx, sz, 2.6)) st.policeSpawnBlocked++;
+    return true;
   }
 
   _recycleFarTrafficNearPlayer(playerPos) {
@@ -1473,8 +1698,10 @@ export class TrafficAndPoliceSystem {
   }
 
   addHeat(amount, reasonText = '') {
+    if (this.resetGuard > 0) return;
     const prevStars = this.wantedStars;
     this.heatPoints = Math.min(500, this.heatPoints + amount);
+    this.quietTimer = 0;
     this.evadeTimer = 0;
     this.isEvading = false;
 
@@ -1492,6 +1719,7 @@ export class TrafficAndPoliceSystem {
     this.cash += 1000;
     this.heatPoints = Math.max(this.heatPoints, 255);
     this.wantedStars = Math.max(this.wantedStars, 3);
+    this.quietTimer = 0;
     this.evadeTimer = 0;
     this.isEvading = false;
     this.audio.playAlarmChime();
@@ -1526,14 +1754,55 @@ export class TrafficAndPoliceSystem {
     }
   }
 
+  /** After a teleport or car change: no wanted level, no reward, no cruiser left on the player's tail. */
+  resetPursuit() {
+    const prev = this.wantedStars;
+    this.wantedStars = 0;
+    this.heatPoints = 0;
+    this.evadeTimer = 0;
+    this.isEvading = false;
+    this.playerBumpTimer = 0;
+    this._clearRoadblock();
+    for (const p of this.policePool) if (p.active) this._parkUnit(p, true);
+    if (prev > 0 && this.onWantedChanged) this.onWantedChanged(0, false);
+  }
+
+  /** R pressed: for a few seconds nearby cruisers hold still and nothing adds to the wanted level. */
+  startResetGuard() {
+    this.resetGuard = RESET_GUARD_S;
+    this.playerBumpTimer = 0;
+    const prev = this.wantedStars;
+    this.wantedStars = 0;
+    this.heatPoints = 0;
+    this.evadeTimer = 0;
+    this.isEvading = false;
+    this._clearRoadblock();
+    if (prev > 0 && this.onWantedChanged) this.onWantedChanged(0, false);
+  }
+
   onPlayerCollision(impactSpeed, hitBody) {
-    if (impactSpeed < 6.0) return;
+    if (this.resetGuard > 0) return;
     const hitPolice = this.policePool.some((p) => p.body === hitBody);
     const hitTraffic = this.trafficPool.some((t) => t.body === hitBody);
-    if (hitPolice) {
-      this.addHeat(95, 'VA CHẠM XE CẢNH SÁT GIAO THÔNG!');
-    } else if (hitTraffic) {
-      this.addHeat(48, 'GÂY VA CHẠM GIAO THÔNG');
+    // Being run into by another vehicle, or bounced by it into the next car or wall, is not the
+    // player's offence: only the player's own speed towards what was hit counts
+    if (this.shovedTimer > 0) {
+      if (hitPolice || hitTraffic) this.shovedTimer = 1.5;
+      return;
+    }
+    if (hitPolice || hitTraffic) {
+      const dx = hitBody.position.x - this.playerBody.position.x;
+      const dz = hitBody.position.z - this.playerBody.position.z;
+      const closing = (this.playerPrevVel.x * dx + this.playerPrevVel.z * dz) / (Math.hypot(dx, dz) || 1);
+      if (closing < 3) {
+        // Only a vehicle that came at the player shoves it; a slow scrape excuses nothing later
+        const incoming = -(hitBody.velocity.x * dx + hitBody.velocity.z * dz) / (Math.hypot(dx, dz) || 1);
+        if (incoming > 1.5 || impactSpeed >= 6.0) this.shovedTimer = 1.5;
+        return;
+      }
+      if (impactSpeed < 6.0) return;
+      if (hitPolice) this.addHeat(95, 'VA CHẠM XE CẢNH SÁT GIAO THÔNG!');
+      else this.addHeat(48, 'GÂY VA CHẠM GIAO THÔNG');
     } else if (impactSpeed > 19) {
       this.addHeat(22, 'PHÁ HOẠI CÔNG TRÌNH');
     }
@@ -1620,6 +1889,78 @@ export class TrafficAndPoliceSystem {
     }
   }
 
+  /**
+   * Junction rule for unit `u` heading (fx, fz): the speed cap that brings it to rest on the stop
+   * line ahead, or null when it may carry on. It waits on a red/yellow light and whenever it could
+   * not clear the junction (a vehicle stopped just past the far side): never stop inside the box.
+   */
+  _junctionHold(u, fx, fz, elapsed) {
+    if (!this.gateGrid) return null;
+    const pos = u.body.position;
+    const nose = u.kind === 'moto' ? 1.0 : u.kind === 'car' ? 2.2 : 3.8;
+    const cx = Math.floor(pos.x / GATE_CELL);
+    const cz = Math.floor(pos.z / GATE_CELL);
+    for (let i = cx - 1; i <= cx + 1; i++) {
+      for (let j = cz - 1; j <= cz + 1; j++) {
+        const cell = this.gateGrid.get(i * 100000 + j);
+        if (!cell) continue;
+        for (const g of cell) {
+          if (g.dx * fx + g.dz * fz < 0.7) continue;
+          const rx = g.x - pos.x;
+          const rz = g.z - pos.z;
+          const ahead = rx * g.dx + rz * g.dz - nose; // nose to stop line
+          if (ahead < -0.8 || ahead > GATE_BRAKE_M) continue; // past the line: committed, clear the box
+          if (Math.abs(rx * g.dz - rz * g.dx) > g.halfW + 0.5) continue;
+          const signal = this.signalFor?.(g.x, g.z, g.dx, g.dz, elapsed);
+          let hold = signal === 'R' || (signal === 'Y' && ahead > 2);
+          if (!hold) {
+            // Room on the far side? A stopped vehicle within two car lengths of the exit blocks it
+            for (const pool of [this.trafficPool, this.policePool]) {
+              for (const o of pool) {
+                if (o === u || !o.active || Math.abs(o.currentSpeed ?? 0) > 1.5) continue;
+                // Only a vehicle going my way sits in my exit: the oncoming queue waits at its own line there
+                if (Math.cos(o.yaw) * g.dx - Math.sin(o.yaw) * g.dz < 0.3) continue;
+                const ox = o.body.position.x - g.x;
+                const oz = o.body.position.z - g.z;
+                const along = ox * g.dx + oz * g.dz;
+                if (along > g.box - 2 && along < g.box + nose * 2 + 6 && Math.abs(ox * g.dz - oz * g.dx) < g.halfW) hold = true;
+              }
+            }
+            if (hold) this.stats.boxHolds += 1;
+          }
+          if (hold) return Math.max(0, ahead - 0.2) * 1.4;
+        }
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Cầu Sông Hàn swing span. `state`: 0 closed, 1 about to open (span still in line), 2 turned.
+   * Vehicles heading for the span wait at its ends; those already on it drive off before it turns.
+   */
+  _bridgeHold(pos, yaw, state) {
+    if (!state) return false;
+    const dx = SONG_HAN_PIVOT.x - pos.x;
+    const dz = SONG_HAN_PIVOT.z - pos.z;
+    const d = Math.hypot(dx, dz);
+    if (d > SWING_WAIT_OUTER) return false;
+    if (d < SWING_HALF_SPAN) return state === 2;
+    return dx * Math.cos(yaw) - dz * Math.sin(yaw) > 0;
+  }
+
+  /** Any vehicle still on the swing span (the bridge waits for them before turning). */
+  isSwingSpanOccupied() {
+    for (const pool of [this.trafficPool, this.policePool]) {
+      for (const u of pool) {
+        // A vehicle still rolling up to the span end counts too: it may coast onto the deck
+        const reach = SWING_HALF_SPAN + (Math.abs(u.currentSpeed ?? 0) > 0.5 ? 8 : 0);
+        if (u.active && Math.hypot(u.body.position.x - SONG_HAN_PIVOT.x, u.body.position.z - SONG_HAN_PIVOT.z) < reach) return true;
+      }
+    }
+    return false;
+  }
+
   _steerTowards(unit, targetX, targetZ, targetSpeed, dt, isSongHanOpen, leanMoto = false) {
     const pos = unit.body.position;
     if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y) || !Number.isFinite(pos.z)) {
@@ -1642,9 +1983,7 @@ export class TrafficAndPoliceSystem {
     unit.yaw = (Number.isFinite(unit.yaw) ? unit.yaw : 0) + Math.sign(diff) * Math.min(Math.abs(diff), turnRate * dt);
 
     let desiredSpd = targetSpeed;
-    if (isSongHanOpen && Math.abs(pos.z + 1228) < 28 && pos.x > -105 && pos.x < 45) {
-      desiredSpd = 0;
-    }
+    if (this._bridgeHold(pos, unit.yaw, isSongHanOpen)) desiredSpd = 0;
 
     unit.currentSpeed += (desiredSpd - unit.currentSpeed) * Math.min(1, dt * 3.6);
     const vx = Math.cos(unit.yaw) * unit.currentSpeed;
@@ -1665,9 +2004,27 @@ export class TrafficAndPoliceSystem {
     if (this.playerBumpTimer > 0) {
       this.playerBumpTimer -= dt;
       const b = this.playerBody;
-      if (b.velocity.y > 1.2) b.velocity.y = 1.2;
+      if (b.velocity.y > 0.6) b.velocity.y = 0.6;
       b.angularVelocity.x *= 0.6;
       b.angularVelocity.z *= 0.6;
+    }
+    if (this.resetGuard > 0) this.resetGuard -= dt;
+    this.playerPrevVel.copy(this.playerBody.velocity);
+    if (this.shovedTimer > 0) this.shovedTimer -= dt;
+    if (this.wantedStars > 0) {
+      this.quietTimer += dt;
+      if (this.quietTimer >= WANTED_QUIET_S + WANTED_STAR_S) {
+        this.quietTimer = WANTED_QUIET_S;
+        if (this.wantedStars > 1) {
+          this.wantedStars--;
+          // One star's worth of heat goes; what was earned towards the next star is kept
+          this.heatPoints = Math.max(0, Math.min(this.heatPoints - 85, this.wantedStars * 85));
+          if (this.onWantedChanged) this.onWantedChanged(this.wantedStars, this.isEvading);
+          if (this.onEventBanner) this.onEventBanner(`TRUY NÃ GIẢM CÒN ${this.wantedStars} SAO`, '#10b981');
+        } else {
+          this.clearWanted(false);
+        }
+      }
     }
     const pPos = playerCar.chassisBody.position;
     const pVel = playerCar.chassisBody.velocity;
@@ -1707,7 +2064,7 @@ export class TrafficAndPoliceSystem {
         u.displaced = true;
         u.body.collisionFilterMask = COLLISION_GROUPS.VEHICLE | COLLISION_GROUPS.WALL | COLLISION_GROUPS.GROUND;
         // A shunted car slides and spins; box-on-box contacts must not launch it
-        if (u.body.velocity.y > 1.2) u.body.velocity.y = 1.2;
+        if (u.body.velocity.y > 0.6) u.body.velocity.y = 0.6;
         u.body.angularVelocity.x *= 0.8;
         u.body.angularVelocity.z *= 0.8;
         u.mesh.position.copy(u.body.position);
@@ -1736,9 +2093,12 @@ export class TrafficAndPoliceSystem {
       }
 
       let spd = u.baseSpeed;
-      let validStop = isSongHanOpen && Math.abs(pos.z + 1228) < 28 && pos.x > -105 && pos.x < 45;
+      const highway = u.loopIdx === 6 && segLen > 200 ? this._highwayDrive(u, prevWp, segDx / segLen, segDz / segLen, segLen, playerCar, dt) : null;
+      if (highway) ({ spd, tx, tz } = highway);
+      else if (u.loopIdx === 6) spd = 7; // the turn between the two carriageways
+      let validStop = this._bridgeHold(pos, u.yaw, isSongHanOpen);
       const dPlayer = Math.hypot(pPos.x - pos.x, pPos.z - pos.z);
-      if (dPlayer < 17) {
+      if (dPlayer < 17 && !highway) {
         const dot = ((pPos.x - pos.x) * Math.cos(u.yaw) + (pPos.z - pos.z) * -Math.sin(u.yaw)) / (dPlayer || 1);
         if (dot > 0.55) {
           spd = 0;
@@ -1763,7 +2123,8 @@ export class TrafficAndPoliceSystem {
       } else {
         const ahead = this._lookAhead(u, pPos);
         if (ahead === 'follow') {
-          spd = 0;
+          // On the highway the gap is held by speed (see _highwayDrive); this close it only eases off harder
+          spd = highway ? Math.min(spd, Math.max(0, (highway.leaderSpeed ?? 0) - 3)) : 0;
           validStop = true;
           this.stats.frontBrakes += dt;
         } else if (ahead === 'wall') {
@@ -1777,6 +2138,29 @@ export class TrafficAndPoliceSystem {
           u.avoidTurn = ahead;
           this.stats.avoidSteers += dt;
         }
+
+        const fx = Math.cos(u.yaw);
+        const fz = -Math.sin(u.yaw);
+        const cap = this._junctionHold(u, fx, fz, elapsed);
+        u.atLight = cap !== null;
+        if (cap !== null && cap < spd) {
+          spd = cap;
+          validStop = true;
+        }
+        // Against the lane (dot <= 0 with the route direction) for over a second: put it back on its lane
+        const lane = this.map.roadNetwork?.laneDirAt(pos.x, pos.z, 2);
+        const againstOneWay = Boolean(lane?.road.paired) && fx * lane.dx + fz * lane.dz < -0.3;
+        if ((fx * segDx + fz * segDz <= 0 || againstOneWay) && ahead === 'clear') {
+          u.wrongWayTimer = (u.wrongWayTimer || 0) + dt;
+          this.stats.wrongWaySeconds += dt;
+          if (u.wrongWayTimer > 1.2) {
+            u.wrongWayTimer = 0;
+            if (this._respawn(u, pPos) || this._respawn(u, pPos, Infinity)) {
+              this.stats.wrongWayRespawns++;
+              continue;
+            }
+          }
+        } else u.wrongWayTimer = 0;
 
         // Stuck: wants to move but has not for 4.5 s (queues and red-light style stops excluded)
         const moved = Math.hypot(pos.x - (u.lastX ?? pos.x), pos.z - (u.lastZ ?? pos.z)) / dt;
@@ -1814,6 +2198,7 @@ export class TrafficAndPoliceSystem {
       }
       u.mesh.position.copy(u.body.position);
       u.mesh.quaternion.copy(u.body.quaternion);
+      setCarLod(u.mesh, Math.hypot(pPos.x - u.body.position.x, pPos.z - u.body.position.z));
     }
 
     // Active Vietnamese CSGT Police Cruisers with Dual-Burst Optical LED Strobe Pattern!
@@ -1825,7 +2210,7 @@ export class TrafficAndPoliceSystem {
     for (let i = 0; i < this.policePool.length; i++) {
       const p = this.policePool[i];
       if (i < desiredPolice && !p.active) {
-        this._activatePoliceUnit(p, pVec);
+        if (!this._activatePoliceUnit(p, pVec)) continue;
       } else if (i >= desiredPolice && p.active) {
         this._parkUnit(p, true);
         continue;
@@ -1835,17 +2220,20 @@ export class TrafficAndPoliceSystem {
       const distToPlayer = Math.hypot(pPos.x - p.body.position.x, pPos.z - p.body.position.z);
       if (distToPlayer < minDist) minDist = distToPlayer;
 
-      if (!chasing && distToPlayer < 28 && playerCar.speedKmh > 125) {
+      if (!chasing && !(this.resetGuard > 0) && distToPlayer < 28 && playerCar.speedKmh > 125) {
         this.addHeat(90, 'CHẠY QUÁ TỐC ĐỘ QUA XE TUẦN TRA CSGT!');
       }
 
+      p.held = this.resetGuard > 0 && distToPlayer < RESET_GUARD_RADIUS && (!chasing || p.knockedTimer > 0 || p.currentSpeed < 1.5);
       // A knocked cruiser needs the ground under it; a driven one follows the terrain itself
       p.body.collisionFilterMask =
         p.knockedTimer > 0 ? COLLISION_GROUPS.VEHICLE | COLLISION_GROUPS.GROUND | COLLISION_GROUPS.WALL : COLLISION_GROUPS.VEHICLE;
       if (p.knockedTimer > 0) {
         p.knockedTimer -= dt;
-        if (p.body.velocity.y > 1.2) p.body.velocity.y = 1.2;
+        if (p.body.velocity.y > 0.6) p.body.velocity.y = 0.6;
+
       } else if (!chasing) {
+        setCarLod(p.mesh, distToPlayer);
         if (distToPlayer > 480) {
           p.loopIdx = pPos.z > 1450 ? 6 : i % 4;
           const lp = this._loop(p);
@@ -1877,11 +2265,11 @@ export class TrafficAndPoliceSystem {
           p.prevWpIdx = p.wpIdx;
           p.wpIdx = (p.wpIdx + 1) % loop.length;
         }
-        this._steerTowards(p, tx, tz, 14, dt, isSongHanOpen, false);
+        // After R a patrol passing within 25 m pulls up as well
+        if (p.held) p.currentSpeed *= Math.max(0, 1 - dt * 12);
+        this._steerTowards(p, tx, tz, p.held ? 0 : 14, dt, isSongHanOpen, false);
       } else {
-        if (distToPlayer > 270 || p.body.position.y < -1.4) {
-          this._activatePoliceUnit(p, pVec);
-        }
+        if ((distToPlayer > 270 || p.body.position.y < -1.4) && !this._activatePoliceUnit(p, pVec)) continue;
 
         let aimX = pPos.x;
         let aimZ = pPos.z;
@@ -1916,8 +2304,40 @@ export class TrafficAndPoliceSystem {
           }
         }
 
-        const chaseSpeed = 24 + this.wantedStars * 3.8;
+        const held = this.resetGuard > 0 && distToPlayer < RESET_GUARD_RADIUS;
+        // Outside the radius a cruiser slows on the way in, so it is stopped when it gets there
+        const approach = this.resetGuard > 0 ? Math.min(1, Math.max(0, (distToPlayer - RESET_GUARD_RADIUS) / 30)) : 1;
+        let chaseSpeed = held ? 0 : (24 + this.wantedStars * 3.8) * approach;
+        // A cruiser brakes at CSGT_BRAKE so that it has matched the speed of the car it follows
+        // CSGT_STOP_GAP behind it: it stops short of a standing car, and reaches a moving one no more
+        // than CSGT_PIT_CLOSING faster than it, which shoves but cannot roll it
+        const playerSpeed = Math.hypot(pVel.x, pVel.z);
+        const standing = playerSpeed < CSGT_STANDING_SPEED;
+        const closing = Math.sqrt(2 * CSGT_BRAKE * Math.max(0, distToPlayer - CSGT_STOP_GAP));
+        // Only the speed at which the car moves away from the cruiser raises the allowance: a car
+        // coming at the cruiser must not make it charge
+        const away = distToPlayer > 0.1 ? Math.max(0, (pVel.x * (pPos.x - p.body.position.x) + pVel.z * (pPos.z - p.body.position.z)) / distToPlayer) : 0;
+        let cap = standing ? closing : away + CSGT_PIT_CLOSING + closing;
+        // Cruisers queue behind the one in front instead of bumping it into the car they follow
+        for (const q of this.policePool) {
+          if (q === p || !q.active) continue;
+          const qx = q.body.position.x - p.body.position.x;
+          const qz = q.body.position.z - p.body.position.z;
+          const dq = Math.hypot(qx, qz);
+          // Only a cruiser in this one's path: ahead of it and within a car's width of its line
+          if (dq > 30 || qx * Math.cos(p.yaw) - qz * Math.sin(p.yaw) <= 0) continue;
+          if (Math.abs(qx * Math.sin(p.yaw) + qz * Math.cos(p.yaw)) > CSGT_QUEUE_LANE) continue;
+          if (Math.hypot(pPos.x - q.body.position.x, pPos.z - q.body.position.z) >= distToPlayer) continue;
+          cap = Math.min(cap, Math.max(0, q.currentSpeed) + Math.sqrt(2 * CSGT_BRAKE * Math.max(0, dq - CSGT_QUEUE_GAP)));
+        }
+        chaseSpeed = Math.min(chaseSpeed, cap);
+        p.currentSpeed = Math.min(p.currentSpeed, cap);
+        if (held) p.currentSpeed *= Math.max(0, 1 - dt * 12);
         this._steerTowards(p, aimX, aimZ, chaseSpeed, dt, isSongHanOpen, false);
+        if (held && p.currentSpeed < 0.5) {
+          p.body.velocity.x = 0;
+          p.body.velocity.z = 0;
+        }
       }
 
       // Authentic Dual-Burst Police LED Strobe (double-flash Red -> double-flash Blue!)
@@ -1942,12 +2362,15 @@ export class TrafficAndPoliceSystem {
         }
         if (sc.lightBeacon) {
           sc.lightBeacon.intensity = chasing && this.qualityProfile === 'high' && i < 2 ? 20 : 0;
+          sc.lightBeacon.visible = sc.lightBeacon.intensity > 0;
           sc.lightBeacon.color.setHex(redOn ? 0xff2222 : 0x0088ff);
         }
       }
 
       p.mesh.position.copy(p.body.position);
       p.mesh.quaternion.copy(p.body.quaternion);
+      setCarLod(p.mesh, distToPlayer);
+      p.mesh.visible = distToPlayer < 450; // beyond the fog; the CSGT kit alone is 20 draw calls
     }
 
     this.nearestPoliceDist = minDist;

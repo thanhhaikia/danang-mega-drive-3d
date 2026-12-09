@@ -9,6 +9,16 @@ import {
 } from '../world/mergedMapBuilder.js';
 import { SURFACE_PROFILES } from '../vehicle/multiSurfaceCar.js';
 import { CAR_BRANDS } from '../vehicle/carCatalog.js';
+import { assetUrl } from '../assetBase.js';
+
+// Real places and named streets (OpenStreetMap), shown on the GPS map and the minimap
+let poiData = null;
+fetch(assetUrl('/gis/danang_pois.json'))
+  .then((res) => (res.ok ? res.json() : null))
+  .then((data) => (poiData = data))
+  .catch(() => {});
+const POI_COLORS = { bridge: '#facc15', road: '#fb923c', marketplace: '#f472b6', museum: '#c084fc', beach: '#38bdf8', airport: '#e2e8f0' };
+
 
 export class GpsMapAndTouchHUD {
   constructor(callbacks) {
@@ -25,7 +35,8 @@ export class GpsMapAndTouchHUD {
 
     const isTouchCapable =
       'ontouchstart' in window || navigator.maxTouchPoints > 0 || window.innerWidth < 860;
-    this.touchVisible = isTouchCapable;
+    // A narrow desktop window is not a touch screen: the on-screen pad stays hidden until asked for
+    this.touchVisible = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
     this.qualityProfile = isTouchCapable ? 'mobile' : 'high';
     this.atmosphere = 'day';
     this.muted = false;
@@ -369,7 +380,10 @@ export class GpsMapAndTouchHUD {
     `
     ).join('');
 
-    const carCardsHtml = CAR_BRANDS.map(
+    // Only cars with a body of their own are offered; a model wearing a sibling's rescaled body is not,
+    // unless it was asked for by name (`inMenu`)
+    const menuCars = CAR_BRANDS.filter((c) => !c.bodyFrom || c.isPoliceCruiser || c.inMenu);
+    const carCardsHtml = menuCars.map(
       (c) => `
       <div class="car-card ${c.id === this.selectedBrandId ? 'selected' : ''}" data-select-car="${c.id}" data-car-group="${c.group}">
         <div>
@@ -388,7 +402,7 @@ export class GpsMapAndTouchHUD {
     `
     ).join('');
 
-    const carGroups = ['Tất cả', ...new Set(CAR_BRANDS.map((c) => c.group))];
+    const carGroups = ['Tất cả', ...new Set(menuCars.map((c) => c.group))];
     const carFilterHtml = carGroups
       .map((g, i) => `<button class="hud-btn ${i === 0 ? 'active' : ''}" data-car-filter="${g}">${g}</button>`)
       .join('');
@@ -480,7 +494,7 @@ export class GpsMapAndTouchHUD {
           <div style="display:flex; justify-content:space-between; align-items:center;">
             <div>
               <div style="font-size:17px; font-weight:900; color:#facc15;">SHOWROOM Ô TÔ & XE MÁY 3D THỰC TẾ</div>
-              <div style="font-size:12px; color:#94a3b8;">Ô tô BMW, Mazda, Kia, Peugeot, ô tô điện VinFast VF 3–VF 9, Mercedes, Ferrari, xe tải K200 & xe máy Việt Nam</div>
+              <div style="font-size:12px; color:#94a3b8;">Ô tô BMW, Mazda, Kia, Peugeot, ô tô điện VinFast VF 3 và VF 9, Mercedes, Ferrari, xe tải K200 & xe máy Việt Nam</div>
             </div>
             <button id="btn-close-car" class="hud-btn">Đóng (V)</button>
           </div>
@@ -604,6 +618,31 @@ export class GpsMapAndTouchHUD {
     this.els.btnGps.addEventListener('click', () => this.toggleGpsModal());
     this.els.minimapWrap.addEventListener('click', () => this.toggleGpsModal());
     this.els.btnCloseGps.addEventListener('click', () => this.toggleGpsModal(false));
+    // Click on the big map: teleport to that place, or to the named place within 14 px of the click
+    this.els.worldMapCanvas.addEventListener('click', (e) => {
+      if (!this.worldMapToWorld) return;
+      const c = this.els.worldMapCanvas;
+      const box = c.getBoundingClientRect();
+      // object-fit: contain letterboxes the square canvas inside its pane
+      const side = Math.min(box.width, box.height);
+      const mx = ((e.clientX - box.left - (box.width - side) / 2) / side) * c.width;
+      const mz = ((e.clientY - box.top - (box.height - side) / 2) / side) * c.height;
+      if (mx < 0 || mz < 0 || mx > c.width || mz > c.height) return;
+      const [wx, wz] = this.worldMapToWorld(mx, mz);
+      const reach = (14 / side) * c.width * (this.worldMapToWorld(1, 0)[0] - this.worldMapToWorld(0, 0)[0]);
+      let poi = null;
+      for (const p of poiData?.pois ?? []) {
+        const d = Math.hypot(p.x - wx, p.z - wz);
+        if (d < reach && (!poi || d < poi.d)) poi = { ...p, d };
+      }
+      // A region dot under the cursor wins over a landmark near it
+      const region = REGIONS.map((r) => ({ r, d: Math.hypot(r.spawn.x - wx, r.spawn.z - wz) }))
+        .filter((o) => o.d < reach && (!poi || o.d <= poi.d))
+        .sort((a, b) => a.d - b.d)[0]?.r;
+      if (region) this.cb.onFastTravelRegion?.(region.id);
+      else this.cb.onMapTeleport?.(poi ? poi.x : wx, poi ? poi.z : wz, poi?.name);
+      this.toggleGpsModal(false);
+    });
     this.els.btnClearGps.addEventListener('click', () => {
       this.cb.onClearGps?.();
       this.toggleGpsModal(false);
@@ -917,7 +956,60 @@ export class GpsMapAndTouchHUD {
     drawSegment(-360, 6, 440, -20.5, '#facc15', 4.5); // Cầu Rồng
     drawSegment(-325, -1188, 262, -1267, state.isSongHanOpen ? '#f97316' : '#38bdf8', 4.2); // Cầu Sông Hàn
     drawSegment(-160, 1254, 665, 1137, '#fb7185', 4.2); // Cầu Trần Thị Lý
-    drawSegment(-1550, 1850, -250, 1850, '#fb923c', 3.6); // QL1A Núi Thành – Nhà Nghỉ Thanh Thảo Street View Corridor
+    // QL1A Núi Thành corridor: dark casing, orange carriageway and a route shield
+    {
+      // The stitched aerial photo is of Đà Nẵng city; under the Núi Thành corridor it shows the wrong place
+      const [gx0, gz0] = toMap(-1650, 1760);
+      const [gx1, gz1] = toMap(-150, 1945);
+      ctx.fillStyle = '#1f3d2a';
+      ctx.fillRect(gx0, gz0, gx1 - gx0, gz1 - gz0);
+    }
+    drawSegment(-1550, 1852, -250, 1852, '#431407', 7);
+    drawSegment(-1550, 1852, -250, 1852, '#fb923c', 4.4);
+    {
+      const [lx, lz] = toMap(-900, 1852);
+      ctx.font = `800 ${fullWorld ? 11 : 10}px system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const w = ctx.measureText('QL1A').width + 8;
+      ctx.fillStyle = '#1d4ed8';
+      ctx.fillRect(lx - w / 2, lz - 15, w, 13);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText('QL1A', lx, lz - 8);
+    }
+
+    if (poiData) {
+      // Đường 2 Tháng 9 and other named streets from the POI file
+      ctx.strokeStyle = '#fb923c';
+      ctx.lineWidth = fullWorld ? 2.4 : 3;
+      ctx.beginPath();
+      for (const road of poiData.roads) {
+        road.points.forEach(([rx, rz], idx) => {
+          const [mx, mz] = toMap(rx, rz);
+          if (idx === 0) ctx.moveTo(mx, mz);
+          else ctx.lineTo(mx, mz);
+        });
+      }
+      ctx.stroke();
+      ctx.font = `700 ${fullWorld ? 10 : 9}px system-ui, sans-serif`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      for (const poi of poiData.pois) {
+        const [mx, mz] = toMap(poi.x, poi.z);
+        if (mx < -40 || mz < -10 || mx > w + 10 || mz > h + 10) continue;
+        ctx.fillStyle = POI_COLORS[poi.kind] || '#4ade80';
+        ctx.beginPath();
+        ctx.arc(mx, mz, fullWorld ? 3 : 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        // Names only on the full map and for the nearest places on the minimap
+        if (!fullWorld && Math.hypot(mx - w / 2, mz - h / 2) > w * 0.3) continue;
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = 'rgba(2, 6, 23, 0.85)';
+        ctx.strokeText(poi.name, mx + 6, mz);
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillText(poi.name, mx + 6, mz);
+      }
+    }
 
     // Active GPS Route
     if (state.gpsPath && state.gpsPath.length > 0) {
@@ -957,7 +1049,7 @@ export class GpsMapAndTouchHUD {
       ctx.font = 'bold 11px "Segoe UI", sans-serif';
       ctx.textAlign = 'center';
       for (const r of REGIONS) {
-        const [rx, rz] = toMap(r.center.x, r.center.z);
+        const [rx, rz] = toMap(r.spawn.x, r.spawn.z);
         ctx.fillStyle = r.color;
         ctx.beginPath();
         ctx.arc(rx, rz, 5.5, 0, Math.PI * 2);
@@ -1019,6 +1111,7 @@ export class GpsMapAndTouchHUD {
     const midX = (SAT_BOUNDS.minX + SAT_BOUNDS.maxX) * 0.5;
     const midZ = (SAT_BOUNDS.minZ + SAT_BOUNDS.maxZ) * 0.5;
     const toMap = (wx, wz) => [w * 0.5 + (wx - midX) * scale, h * 0.5 + (wz - midZ) * scale];
+    this.worldMapToWorld = (mx, mz) => [midX + (mx - w * 0.5) / scale, midZ + (mz - h * 0.5) / scale];
     this._drawMapScene(this.worldMapCtx, w, h, toMap, state, true);
   }
 }
