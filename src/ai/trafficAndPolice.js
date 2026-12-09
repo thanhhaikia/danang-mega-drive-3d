@@ -1444,7 +1444,7 @@ export class TrafficAndPoliceSystem {
         // A motorbike held at a light queues behind whatever already waits there, across the
         // whole carriageway side: it does not filter past the cars to the front
         const queueing = u.kind === 'moto' && u.atLight && Math.abs(other.currentSpeed ?? 0) < 1.5 && Math.cos((other.yaw || 0) - u.yaw) > 0.7;
-        if (Math.abs(dx * fz - dz * fx) >= (queueing ? 3.6 : width + 0.5)) continue;
+        if (Math.abs(dx * fz - dz * fx) >= (queueing ? 6.5 : width + 0.5)) continue;
         // Queueing behind traffic is a normal stop; nose to nose is a jam to recover from
         return Math.cos((other.yaw || 0) - u.yaw) > 0 ? 'follow' : 'wall';
       }
