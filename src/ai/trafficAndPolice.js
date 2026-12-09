@@ -2309,7 +2309,10 @@ export class TrafficAndPoliceSystem {
         const playerSpeed = Math.hypot(pVel.x, pVel.z);
         const standing = playerSpeed < CSGT_STANDING_SPEED;
         const closing = Math.sqrt(2 * CSGT_BRAKE * Math.max(0, distToPlayer - CSGT_STOP_GAP));
-        const cap = standing ? closing : playerSpeed + CSGT_PIT_CLOSING + closing;
+        // Only the speed at which the car moves away from the cruiser raises the allowance: a car
+        // coming at the cruiser must not make it charge
+        const away = distToPlayer > 0.1 ? Math.max(0, (pVel.x * (pPos.x - p.body.position.x) + pVel.z * (pPos.z - p.body.position.z)) / distToPlayer) : 0;
+        const cap = standing ? closing : away + CSGT_PIT_CLOSING + closing;
         chaseSpeed = Math.min(chaseSpeed, cap);
         p.currentSpeed = Math.min(p.currentSpeed, cap);
         if (held) p.currentSpeed *= Math.max(0, 1 - dt * 12);
