@@ -380,8 +380,9 @@ export class GpsMapAndTouchHUD {
     `
     ).join('');
 
-    // Only cars with a body of their own are offered; a model wearing a sibling's rescaled body is not
-    const menuCars = CAR_BRANDS.filter((c) => !c.bodyFrom || c.isPoliceCruiser);
+    // Only cars with a body of their own are offered; a model wearing a sibling's rescaled body is not,
+    // unless it was asked for by name (`inMenu`)
+    const menuCars = CAR_BRANDS.filter((c) => !c.bodyFrom || c.isPoliceCruiser || c.inMenu);
     const carCardsHtml = menuCars.map(
       (c) => `
       <div class="car-card ${c.id === this.selectedBrandId ? 'selected' : ''}" data-select-car="${c.id}" data-car-group="${c.group}">
