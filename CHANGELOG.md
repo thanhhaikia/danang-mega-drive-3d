@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.6.0 – PR #5 (hotfix lô cuối)
+
+- CSGT: xe CSGT phanh 6 m/s² để dừng cách tâm xe đứng yên 8 m; với xe đang chạy, tốc độ áp sát không quá 4 m/s. Khi xe CSGT tỳ vào xe người chơi chỉ trừ độ bền một lần, lần kế tiếp phải sau khi rời nhau 1,5 giây.
+- Cầu Rồng: bỏ hẹn giờ tự phun lửa/nước, chỉ phím F/G bật. Tia nước là một ống parabol từ miệng rồng (vươn 54 m, cao 5,9 m), giọt nước bay theo cùng quỹ đạo.
+- Đèn pha: SpotLight nhắm điểm cách xe 24 m, cường độ 110, thêm vệt sáng dài 28 m trên mặt đường.
+- Dịch chuyển/spawn: ưu tiên làn không có vật cản và không có xe AI/CSGT trong bán kính 4 m.
+- Biển số: chữ tự thu nhỏ cho vừa khung; biển bám theo điểm nhô nhất của cản trong cả chiều cao biển nên không còn chìm mép vào thân xe.
+
 ## v0.6.0 – PR #5 (phụ lục 5)
 
 - Tỉ lệ 1 đơn vị = 1 m: `src/world/geo.js` là phép đổi duy nhất giữa thế giới 3D và lat/lng; khung ảnh vệ tinh của bản đồ lấy từ tọa độ ô tile thay vì số ghi cứng. Console ghi bước vật lý 1/60 s và maxSubSteps khi vào game; F3 hiện lat/lng của xe.

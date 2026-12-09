@@ -18,6 +18,16 @@ import { loadFerrariModel } from '../vehicle/multiSurfaceCar.js';
 
 export const SONG_HAN_SWING_S = 7; // seconds for the swing span to turn 90°
 
+// Dragon water jet: launch velocity (m/s), gravity (m/s²) and time in the air until it meets the deck
+export const WATER_JET_V0 = { x: 22, y: 12 };
+export const WATER_JET_G = 14;
+export const WATER_JET_FLIGHT_S = 2.4;
+
+/** Where water that left `mouth` t seconds ago is now. */
+export function waterJetPoint(mouth, t) {
+  return new THREE.Vector3(mouth.x + WATER_JET_V0.x * t, mouth.y + WATER_JET_V0.y * t - 0.5 * WATER_JET_G * t * t, mouth.z);
+}
+
 export class LandmarksAndDams {
   constructor(mapBuilder) {
     this.map = mapBuilder;
@@ -32,13 +42,11 @@ export class LandmarksAndDams {
     this.dragonLedMat = null;
     this.dragonFireLight = null;
     this.dragonFireParticles = [];
-    this.dragonFireTimer = 7.0;
     this.dragonFireActiveTime = 0;
     this.onDragonFireCallback = null;
 
     // Dragon Water Spray / Spillway state (KeyG)
     this.spillwayOpen = false;
-    this.spillwayTimer = 22.0;
     this.spillwayParticles = [];
     this.spillwayMistMesh = null;
     this.onSpillwayChanged = null;
@@ -206,8 +214,8 @@ export class LandmarksAndDams {
     }
 
     // Water Mist Show Particles (KeyG: Cầu Rồng Phun Nước!)
-    const dropGeo = new THREE.SphereGeometry(1.35, 6, 6);
-    for (let i = 0; i < 32; i++) {
+    const dropGeo = new THREE.SphereGeometry(0.6, 6, 6);
+    for (let i = 0; i < 48; i++) {
       const m = new THREE.Mesh(
         dropGeo,
         new THREE.MeshBasicMaterial({ color: 0xbfe3fb, transparent: true, opacity: 0, depthWrite: false, fog: false })
@@ -217,6 +225,28 @@ export class LandmarksAndDams {
       this.scene.add(m);
       this.spillwayParticles.push({ mesh: m, life: 0, maxLife: 1, vel: new THREE.Vector3() });
     }
+
+    // The jet itself: a tube along the ballistic path out of the mouth, so the arc reads as one stream
+    const jetPts = [];
+    for (let i = 0; i <= 24; i++) jetPts.push(waterJetPoint(this.dragonMouth, (i / 24) * WATER_JET_FLIGHT_S));
+    const jetCurve = new THREE.CatmullRomCurve3(jetPts);
+    const jetGeo = new THREE.TubeGeometry(jetCurve, 48, 1, 10, false);
+    const jp = jetGeo.attributes.position;
+    const jc = new THREE.Vector3();
+    for (let i = 0; i < jp.count; i++) {
+      // 0.45 m at the mouth, 1.5 m where it lands
+      const t = Math.floor(i / 11) / 48;
+      jetCurve.getPoint(t, jc);
+      const r = 0.45 + t * 1.05;
+      jp.setXYZ(i, jc.x + (jp.getX(i) - jc.x) * r, jc.y + (jp.getY(i) - jc.y) * r, jc.z + (jp.getZ(i) - jc.z) * r);
+    }
+    this.waterJet = new THREE.Mesh(
+      jetGeo,
+      new THREE.MeshBasicMaterial({ color: 0xd6efff, transparent: true, opacity: 0.78, depthWrite: false, fog: false })
+    );
+    this.waterJet.visible = false;
+    this.waterJet.frustumCulled = false;
+    this.scene.add(this.waterJet);
 
     this.spillwayMistMesh = new THREE.Mesh(
       new THREE.BoxGeometry(110, 8, 34),
@@ -552,25 +582,21 @@ export class LandmarksAndDams {
   /** Reset: fire and water off at once, the next automatic show starts from a full timer. */
   stopDragonShows() {
     this.dragonFireActiveTime = 0;
-    this.dragonFireTimer = 17.0;
     this.dragonFireLight.intensity = 0;
     for (const p of [...this.dragonFireParticles, ...this.spillwayParticles]) {
       p.life = 0;
       p.mesh.visible = false;
     }
     if (this.spillwayOpen) this.triggerSpillway(false);
-    this.spillwayTimer = 25.0;
   }
 
   triggerDragonFire() {
     this.dragonFireActiveTime = 3.0;
-    this.dragonFireTimer = 17.0;
     if (this.onDragonFireCallback) this.onDragonFireCallback();
   }
 
   triggerSpillway(forceState = null) {
     this.spillwayOpen = forceState !== null ? forceState : !this.spillwayOpen;
-    this.spillwayTimer = this.spillwayOpen ? 16.0 : 25.0;
     if (this.onSpillwayChanged) this.onSpillwayChanged(this.spillwayOpen);
     return this.spillwayOpen;
   }
@@ -598,10 +624,7 @@ export class LandmarksAndDams {
       if (this.bridgeLampMat) this.bridgeLampMat.emissiveIntensity = this.map.atmosphere === 'night' ? 2.4 : 0.15;
     }
 
-    // Dragon Fire Show
-    this.dragonFireTimer -= dt;
-    if (this.dragonFireTimer <= 0) this.triggerDragonFire();
-
+    // Dragon fire: only when asked for (key F), never on its own
     if (this.dragonFireActiveTime > 0) {
       this.dragonFireActiveTime -= dt;
       this.dragonFireLight.intensity = 65 + Math.sin(elapsed * 42) * 26;
@@ -633,26 +656,24 @@ export class LandmarksAndDams {
       }
     }
 
-    // Dragon Water Spray Show (KeyG)
-    this.spillwayTimer -= dt;
-    if (this.spillwayTimer <= 0) this.triggerSpillway();
-
+    // Dragon water jet: off until key G turns it on
     if (this.spillwayOpen) {
       let wet = 0;
       for (const sp of this.spillwayParticles) {
         if (sp.life <= 0) {
           sp.mesh.visible = true;
-          sp.life = 1.6 + Math.random() * 0.5;
+          sp.life = WATER_JET_FLIGHT_S;
           sp.maxLife = sp.life;
-          sp.mesh.position.copy(this.dragonMouth);
-          // A jet out of the mouth that arcs up over the arches and falls ahead of the head
-          sp.vel.set(16 + Math.random() * 10, 13 + Math.random() * 6, (Math.random() - 0.5) * 7);
+          // Drops ride the same parabola as the jet; `vel` is how fast each one drifts off its axis
+          sp.vel.set((Math.random() - 0.5) * 0.8, (Math.random() - 0.5) * 0.8, (Math.random() - 0.5) * 0.8);
           if (++wet >= 2) break;
         }
       }
+      this.waterJet.visible = true;
       this.spillwayMistMesh.visible = true;
-      this.spillwayMistMesh.material.opacity = Math.min(0.26, this.spillwayMistMesh.material.opacity + dt * 0.15);
-    } else if (this.spillwayMistMesh.visible) {
+      this.spillwayMistMesh.material.opacity = Math.min(0.1, this.spillwayMistMesh.material.opacity + dt * 0.15);
+    } else if (this.spillwayMistMesh.visible || this.waterJet.visible) {
+      this.waterJet.visible = false;
       this.spillwayMistMesh.material.opacity = Math.max(0, this.spillwayMistMesh.material.opacity - dt * 0.15);
       if (this.spillwayMistMesh.material.opacity <= 0.01) this.spillwayMistMesh.visible = false;
     }
@@ -660,11 +681,11 @@ export class LandmarksAndDams {
     for (const sp of this.spillwayParticles) {
       if (sp.life > 0) {
         sp.life -= dt;
-        sp.vel.y -= dt * 14;
-        sp.mesh.position.addScaledVector(sp.vel, dt);
+        const age = sp.maxLife - sp.life;
+        sp.mesh.position.copy(waterJetPoint(this.dragonMouth, age)).addScaledVector(sp.vel, age);
         const norm = Math.max(0, sp.life / sp.maxLife);
-        sp.mesh.scale.setScalar(1.0 + (1 - norm) * 4.5);
-        sp.mesh.material.opacity = norm * 0.7;
+        sp.mesh.scale.setScalar(1.0 + (1 - norm) * 2.2);
+        sp.mesh.material.opacity = 0.35 + norm * 0.5;
         if (sp.life <= 0) sp.mesh.visible = false;
       }
     }

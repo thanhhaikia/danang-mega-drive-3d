@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { loadCarGltf } from './carCatalog.js';
+import { fitPlateText } from './carOccupants.js';
 
 const RIDER_MODELS = ['man_1', 'woman_1', 'man_2', 'woman_2', 'man_3', 'woman_3', 'man_4', 'woman_4'];
 const _v0 = new THREE.Vector3();
@@ -146,11 +147,10 @@ function createBikePlateTexture(line1 = '43-C1', line2 = '888.88', bg = '#f8fafc
   ctx.lineWidth = 6;
   ctx.strokeRect(4, 4, 152, 112);
   ctx.fillStyle = fg;
-  ctx.font = 'bold 34px "Segoe UI", Arial, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText(line1, 80, 48);
-  ctx.font = 'bold 36px "Segoe UI", Arial, sans-serif';
-  ctx.fillText(line2, 80, 96);
+  fitPlateText(ctx, line1, 34, 128);
+  ctx.fillText(line1, 80, 36);
+  fitPlateText(ctx, line2, 36, 128);
+  ctx.fillText(line2, 80, 84);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;

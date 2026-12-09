@@ -1,4 +1,4 @@
-import { attachVietnamPlates, createDriverBust, driverClassFor, DRIVER_OFFSETS, seatDriver, steerDriver } from './carOccupants.js';
+import { attachVietnamPlates, createDriverBust, fitPlateText, driverClassFor, DRIVER_OFFSETS, seatDriver, steerDriver } from './carOccupants.js';
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { COLLISION_GROUPS, REGIONS } from '../world/mergedMapBuilder.js';
@@ -21,6 +21,7 @@ export const loadFerrariModel = () => loadCarGltf('/models/ferrari.glb');
 export const DAMAGE_CAP = 12;
 export const DAMAGE_COOLDOWN_MS = 600;
 export const DAMAGE_MIN_KMH = 12;
+export const CSGT_CONTACT_GAP_MS = 1500;
 
 export const SURFACE_PROFILES = {
   UrbanHighwayAsphalt: { gripF: 3.55, gripR: 3.15, drag: 5, bump: 0, smokeColor: 0xe2e8f0, label: 'NHỰA ĐÔ THỊ ĐÀ NẴNG' },
@@ -43,10 +44,42 @@ function createLicensePlateTexture(plateText = '43A - 886.88') {
   ctx.lineWidth = 5;
   ctx.strokeRect(3, 3, 250, 58);
   ctx.fillStyle = '#0f172a';
-  ctx.font = 'bold 34px "Segoe UI", Arial, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
+  fitPlateText(ctx, plateText, 34, 222);
   ctx.fillText(plateText, 128, 34);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+export const HEADLIGHT_TARGET_M = 24;
+const HEADLIGHT_INTENSITY = 110;
+
+/** Two low beams fanning out from the bumper (left edge of the texture) and fading with distance. */
+function createBeamPoolTexture() {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  const img = ctx.createImageData(256, 128);
+  for (let y = 0; y < 128; y++) {
+    for (let x = 0; x < 256; x++) {
+      const u = x / 255;
+      const v = (y - 63.5) / 63.5;
+      const half = 0.16 + u * 0.62; // beam half-width at this distance
+      let a = 0;
+      for (const lamp of [-0.2, 0.2]) {
+        const d = Math.abs(v - lamp * (1 - u)) / half;
+        a += Math.max(0, 1 - d * d);
+      }
+      a *= 0.5 * Math.min(1, u * 9) * Math.pow(1 - u, 1.25);
+      const i = (y * 256 + x) * 4;
+      img.data[i] = 255 * a;
+      img.data[i + 1] = 248 * a;
+      img.data[i + 2] = 225 * a;
+      img.data[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
@@ -174,6 +207,7 @@ export class MultiSurfaceCar {
 
     this.chassisBody.addEventListener('collide', (e) => {
       const relVel = Math.abs(e.contact.getImpactVelocityAlongNormal());
+      const touchedCsgtAt = e.body.isCsgt ? this.gameTime * 1000 : null;
       if (relVel > 3.5) {
         const norm = Math.min(1, (relVel - 3.5) / 24);
         // One hit costs at most 12 points and the next one counts 0.6 s later, so grinding along
@@ -181,7 +215,9 @@ export class MultiSurfaceCar {
         // 12 km/h costs nothing.
         const now = this.gameTime * 1000;
         const brush = e.body.mass === 0 && this.chassisBody.velocity.length() * 3.6 < DAMAGE_MIN_KMH;
-        if (!brush && now - this.lastDamageAt >= DAMAGE_COOLDOWN_MS) {
+        // A cruiser leaning on the car is one hit: nothing more until it has let go for CSGT_CONTACT_GAP_MS
+        const leaning = e.body.isCsgt && now - (this.csgtTouchAt ?? -Infinity) < CSGT_CONTACT_GAP_MS;
+        if (!brush && !leaning && now - this.lastDamageAt >= DAMAGE_COOLDOWN_MS) {
           this.lastDamageAt = now;
           this.lastDamage = Math.min(DAMAGE_CAP, norm * 13);
           this.health = Math.max(15, this.health - this.lastDamage);
@@ -192,6 +228,7 @@ export class MultiSurfaceCar {
         }
         if (this.onImpact) this.onImpact(relVel, e.body);
       }
+      if (touchedCsgtAt !== null) this.csgtTouchAt = touchedCsgtAt;
     });
 
     this.vehicle = new CANNON.RaycastVehicle({
@@ -274,11 +311,31 @@ export class MultiSurfaceCar {
     this.chassisGroup.add(shadowPlane);
 
     // Headlight beam & soft fill light
-    const beam = new THREE.SpotLight(0xf0f9ff, 40, 85, Math.PI / 4.8, 0.45, 1.3);
+    const beam = new THREE.SpotLight(0xf0f9ff, HEADLIGHT_INTENSITY, 85, Math.PI / 5.5, 0.5, 1.3);
     beam.position.set(2.25, 0.15, 0);
-    beam.target.position.set(18, -0.6, 0);
+    beam.target.position.set(HEADLIGHT_TARGET_M, -0.6, 0);
     this.chassisGroup.add(beam, beam.target);
     this.headBeam = beam;
+    // The pool of light on the road: reads at any graphics level, where the spot alone is faint
+    const pool = new THREE.Mesh(
+      new THREE.PlaneGeometry(HEADLIGHT_TARGET_M + 4, 7.5),
+      new THREE.MeshBasicMaterial({
+        map: createBeamPoolTexture(),
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        fog: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      })
+    );
+    pool.rotation.x = -Math.PI / 2;
+    pool.position.set(2.3 + (HEADLIGHT_TARGET_M + 4) / 2, -0.6, 0);
+    pool.visible = false;
+    pool.name = 'headlight-pool';
+    this.chassisGroup.add(pool);
+    this.headPool = pool;
 
     const carKeyLight = new THREE.PointLight(0xffffff, 2.8, 10, 1.4);
     carKeyLight.position.set(-1.4, 2.5, 0);
@@ -588,7 +645,8 @@ export class MultiSurfaceCar {
 
   /** Headlights follow the time of day. The light stays in the scene at intensity 0, so shaders are not rebuilt. */
   setHeadlights(on) {
-    this.headBeam.intensity = on ? 40 : 0;
+    this.headBeam.intensity = on ? HEADLIGHT_INTENSITY : 0;
+    this.headPool.visible = on;
   }
 
   /**

@@ -169,6 +169,22 @@ export function createDriverSilhouette() {
 
 const plateTextures = new Map();
 
+/**
+ * Sets the plate font, shrunk until `text` is at most `maxWidth` px wide, so the first and last
+ * characters stay inside the border whatever the plate says. Returns the width drawn.
+ */
+export function fitPlateText(ctx, text, size, maxWidth) {
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  let width;
+  for (let px = size; ; px--) {
+    ctx.font = `bold ${px}px "Segoe UI", Arial, sans-serif`;
+    width = ctx.measureText(text).width;
+    if (width <= maxWidth || px <= 12) break;
+  }
+  return width;
+}
+
 export function vietnamPlateTexture(text, bg = '#f8fafc', fg = '#0f172a') {
   const key = `${text}|${bg}`;
   let tex = plateTextures.get(key);
@@ -183,9 +199,7 @@ export function vietnamPlateTexture(text, bg = '#f8fafc', fg = '#0f172a') {
   ctx.lineWidth = 5;
   ctx.strokeRect(3, 3, 250, 58);
   ctx.fillStyle = fg;
-  ctx.font = 'bold 34px "Segoe UI", Arial, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
+  fitPlateText(ctx, text, 34, 222);
   ctx.fillText(text, 128, 34);
   tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -232,13 +246,23 @@ export function attachVietnamPlates(
     const hit = raycaster.intersectObjects(targets, false)[0];
     return hit ? hit.point.applyMatrix4(inv).x : null;
   };
-  // Five rays across the plate, middle value: a tow hook or badge in the centre would otherwise
+  // Rays across the plate at its top, middle and bottom, middle value: a tow hook or badge in the centre would otherwise
   // leave the plate hanging in the air in front of the bumper
-  const surface = (dir, y, halfW) => {
-    const hits = [-1, -0.5, 0, 0.5, 1].map((k) => depthAt(dir, y, zMid + k * halfW)).filter((x) => x != null);
+  const surface = (dir, y, halfW, halfH) => {
+    const hits = [];
+    for (const dy of [-halfH, 0, halfH]) {
+      for (const k of [-1, -0.5, 0, 0.5, 1]) {
+        const x = depthAt(dir, y + dy, zMid + k * halfW);
+        if (x != null) hits.push(x);
+      }
+    }
     if (!hits.length) return dir > 0 ? box.max.x : box.min.x;
     hits.sort((a, b) => a - b);
-    return hits[hits.length >> 1];
+    const mid = hits[hits.length >> 1];
+    // In front of every part of the bumper under the plate, or its edges sink into a curved one;
+    // but no more than 6 cm past the middle value
+    const outer = dir > 0 ? hits[hits.length - 1] : hits[0];
+    return Math.abs(outer - mid) <= 0.06 ? outer : mid + dir * 0.06;
   };
   const parts = [];
   for (const dir of [1, -1]) {
@@ -248,7 +272,7 @@ export function attachVietnamPlates(
     const y = dir > 0 ? (frontHeight ?? Math.min(height, 0.46)) : height;
     const g = new THREE.PlaneGeometry(w, h);
     g.rotateY((dir * Math.PI) / 2);
-    g.translate(surface(dir, y, w * 0.45) + dir * 0.02, box.min.y + y, zMid);
+    g.translate(surface(dir, y, w * 0.5, h * 0.5) + dir * 0.02, box.min.y + y, zMid);
     parts.push(g);
   }
   const mesh = new THREE.Mesh(

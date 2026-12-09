@@ -1,4 +1,4 @@
-import { attachVietnamPlates, createDriverSilhouette, seatDriver, vietnamPlateNumber } from '../vehicle/carOccupants.js';
+import { attachVietnamPlates, fitPlateText, createDriverSilhouette, seatDriver, vietnamPlateNumber } from '../vehicle/carOccupants.js';
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import {
@@ -90,6 +90,12 @@ const TRAFFIC_LOOPS = [
 ];
 
 // QL1A lanes, metres to the right of the traffic loop line of each carriageway
+// Pursuit: centre-to-centre gap a cruiser keeps behind a car that stands still
+export const SPAWN_CLEAR_RADIUS = 4;
+const CSGT_STOP_GAP = 8;
+const CSGT_BRAKE = 6; // m/s²
+const CSGT_PIT_CLOSING = 4; // m/s
+const CSGT_STANDING_SPEED = 1.5; // m/s
 const HW_LEFT_LANE = -3.2;
 const HW_RIGHT_LANE = 0.9;
 const HW_MOTO_LANE = 5.0;
@@ -131,9 +137,7 @@ function createPlateTexture(text = '43A-686.86', bg = '#f8fafc', fg = '#0f172a')
   ctx.lineWidth = 5;
   ctx.strokeRect(3, 3, 250, 58);
   ctx.fillStyle = fg;
-  ctx.font = 'bold 33px "Segoe UI", Arial, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
+  fitPlateText(ctx, text, 33, 222);
   ctx.fillText(text, 128, 34);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -1178,6 +1182,7 @@ export class TrafficAndPoliceSystem {
         body.position.set(-4200 - i * 40, -85, -4200 - i * 25);
         body.collisionResponse = false;
       }
+      body.isCsgt = true;
       this.world.addBody(body);
 
       const pUnit = {
@@ -1376,16 +1381,29 @@ export class TrafficAndPoliceSystem {
       ![...this.trafficPool, ...this.policePool].some(
         (u) => u.active && Math.hypot(u.body.position.x - sx, u.body.position.z - sz) < 4.6 + 1.5
       );
-    for (const s of this.map.roadNetwork?.laneSpotsNear(x, z) ?? []) {
-      // The whole car footprint has to be free, not only its centre
-      if (![-2.2, 0, 2.2].every((d) => free(s.x + s.tx * d, s.z + s.tz * d))) continue;
-      // Not on a ramp: the parked car would roll away
-      if (Math.abs(this.map.getElevationAt(s.x + s.tx * 2.2, s.z + s.tz * 2.2) - this.map.getElevationAt(s.x - s.tx * 2.2, s.z - s.tz * 2.2)) > 0.08) continue;
-      return { x: s.x, y: this.map.getElevationAt(s.x, s.z), z: s.z, yaw: Math.atan2(-s.tz, s.tx), source: 'lane', road: s.road.name, lane: s };
+    const spots = this.map.roadNetwork?.laneSpotsNear(x, z) ?? [];
+    // First choice: an empty lane, nothing solid and no vehicle within SPAWN_CLEAR_RADIUS of the
+    // spot. Where no lane is that open, the car footprint alone has to be free.
+    for (const open of [true, false]) {
+      for (const s of spots) {
+        if (open && (this._blocked(s.x, s.z, SPAWN_CLEAR_RADIUS) || this.vehicleWithin(s.x, s.z, SPAWN_CLEAR_RADIUS))) continue;
+        // The whole car footprint has to be free, not only its centre
+        if (![-2.2, 0, 2.2].every((d) => free(s.x + s.tx * d, s.z + s.tz * d))) continue;
+        // Not on a ramp: the parked car would roll away
+        if (Math.abs(this.map.getElevationAt(s.x + s.tx * 2.2, s.z + s.tz * 2.2) - this.map.getElevationAt(s.x - s.tx * 2.2, s.z - s.tz * 2.2)) > 0.08) continue;
+        return { clear: open, x: s.x, y: this.map.getElevationAt(s.x, s.z), z: s.z, yaw: Math.atan2(-s.tz, s.tx), source: 'lane', road: s.road.name, lane: s };
+      }
     }
     const wp = this.nearestRescuePoint({ x, z }, 1500);
     if (wp) return { ...wp, source: 'waypoint' };
     return { x, y: this.map.getElevationAt(x, z), z, yaw: 0, source: 'raw' };
+  }
+
+  /** True when any part of an active AI vehicle is within `r` of the point (bodies taken as 2.6 m circles). */
+  vehicleWithin(x, z, r) {
+    return [...this.trafficPool, ...this.policePool].some(
+      (u) => u.active && Math.hypot(u.body.position.x - x, u.body.position.z - z) < r + 2.6
+    );
   }
 
   /** Builds street-following routes once the road network and its colliders exist. */
@@ -2284,7 +2302,16 @@ export class TrafficAndPoliceSystem {
         const held = this.resetGuard > 0 && distToPlayer < RESET_GUARD_RADIUS;
         // Outside the radius a cruiser slows on the way in, so it is stopped when it gets there
         const approach = this.resetGuard > 0 ? Math.min(1, Math.max(0, (distToPlayer - RESET_GUARD_RADIUS) / 30)) : 1;
-        const chaseSpeed = held ? 0 : (24 + this.wantedStars * 3.8) * approach;
+        let chaseSpeed = held ? 0 : (24 + this.wantedStars * 3.8) * approach;
+        // A cruiser brakes at CSGT_BRAKE so that it has matched the speed of the car it follows
+        // CSGT_STOP_GAP behind it: it stops short of a standing car, and reaches a moving one no more
+        // than CSGT_PIT_CLOSING faster than it, which shoves but cannot roll it
+        const playerSpeed = Math.hypot(pVel.x, pVel.z);
+        const standing = playerSpeed < CSGT_STANDING_SPEED;
+        const closing = Math.sqrt(2 * CSGT_BRAKE * Math.max(0, distToPlayer - CSGT_STOP_GAP));
+        const cap = standing ? closing : playerSpeed + CSGT_PIT_CLOSING + closing;
+        chaseSpeed = Math.min(chaseSpeed, cap);
+        p.currentSpeed = Math.min(p.currentSpeed, cap);
         if (held) p.currentSpeed *= Math.max(0, 1 - dt * 12);
         this._steerTowards(p, aimX, aimZ, chaseSpeed, dt, isSongHanOpen, false);
         if (held && p.currentSpeed < 0.5) {
