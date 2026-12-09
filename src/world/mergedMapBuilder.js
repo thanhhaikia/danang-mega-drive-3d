@@ -1064,6 +1064,10 @@ export class MergedMapBuilder {
       path.unshift({ x: GPS_NODES[cur].x, z: GPS_NODES[cur].z });
       cur = prev[cur];
     }
+    // The route ends on the region's spawn point, the same one the beacon, arrival check and teleport use
+    const goal = REGIONS.find((r) => r.id === targetRegionId)?.spawn;
+    const last = path[path.length - 1];
+    if (goal && last && Math.hypot(last.x - goal.x, last.z - goal.z) > 1) path.push({ x: goal.x, z: goal.z });
     return path;
   }
 
