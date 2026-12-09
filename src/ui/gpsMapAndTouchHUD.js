@@ -634,7 +634,12 @@ export class GpsMapAndTouchHUD {
         const d = Math.hypot(p.x - wx, p.z - wz);
         if (d < reach && (!poi || d < poi.d)) poi = { ...p, d };
       }
-      this.cb.onMapTeleport?.(poi ? poi.x : wx, poi ? poi.z : wz, poi?.name);
+      // A region dot under the cursor wins over a landmark near it
+      const region = REGIONS.map((r) => ({ r, d: Math.hypot(r.spawn.x - wx, r.spawn.z - wz) }))
+        .filter((o) => o.d < reach && (!poi || o.d <= poi.d))
+        .sort((a, b) => a.d - b.d)[0]?.r;
+      if (region) this.cb.onFastTravelRegion?.(region.id);
+      else this.cb.onMapTeleport?.(poi ? poi.x : wx, poi ? poi.z : wz, poi?.name);
       this.toggleGpsModal(false);
     });
     this.els.btnClearGps.addEventListener('click', () => {
