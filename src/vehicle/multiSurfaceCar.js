@@ -304,6 +304,7 @@ export class MultiSurfaceCar {
     const spec = CAR_BRANDS.find((b) => b.id === brandId) || CAR_BRANDS[0];
     this.currentBrand = spec;
     this.paintIndex = 0;
+    this.bonnetCam = null;
     if (this.chassisBody) {
       // A new car starts at rest, upright on its current heading and undamaged
       const b = this.chassisBody;
