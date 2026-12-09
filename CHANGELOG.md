@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.6.1 – chốt pre-merge
+
+- Dịch chuyển và reset R: ngoài vận tốc, lực và mô-men, 4 bánh cũng được xóa trạng thái cũ (tiếp xúc, quay, nhún, lực máy/phanh). Sau mỗi lần đáp xe miễn nhiễm va chạm 2,5 giây (`SPAWN_IMMUNITY_S`), không trừ độ bền và không tăng truy nã. Xe AI và CSGT trong 15 m quanh điểm đáp được chuyển chỗ khác.
+- Dịch chuyển Sơn Trà chỉ snap vào làn trên bán đảo (x > 1200, z < -1000), không còn rơi về phố trong thành phố.
+- Reset R: điểm cứu hộ bị loại nếu thân xe 4,8 × 2,1 m chạm nhà, cây hay cột.
+- Nút ? và phím H mở hộp thoại hướng dẫn điều khiển (đóng bằng Esc, nút Đóng hoặc bấm ra ngoài). Khi có hộp thoại, giao diện nằm trên bảng F3.
+- Xe AI: tuyến không còn chạy thẳng xuyên khối nhà khi điểm mốc nằm ở chiều đường ngược lại của đường có dải phân cách (Võ Văn Kiệt phía đông Cầu Rồng). QL1A: xe tới cuối một chiều quay lại ở đoạn trống thay vì băng qua dải phân cách. Cầu Trần Thị Lý: ô tô chạy cách tim cầu 4,6 m, xe máy 9,4 m.
+
 ## v0.6.0 – PR #5 (phụ lục 12)
 
 - Pop-in: ô bản đồ và ô cây vừa vào tầm nhìn hiện dần trong 0,3 giây bằng dither trong shader (`src/render/ditherFade.js`), không bật trong suốt nên không thêm draw call sắp xếp.
