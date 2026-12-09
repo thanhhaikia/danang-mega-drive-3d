@@ -1731,6 +1731,8 @@ export class TrafficAndPoliceSystem {
             for (const pool of [this.trafficPool, this.policePool]) {
               for (const o of pool) {
                 if (o === u || !o.active || Math.abs(o.currentSpeed ?? 0) > 1.5) continue;
+                // Only a vehicle going my way sits in my exit: the oncoming queue waits at its own line there
+                if (Math.cos(o.yaw) * g.dx - Math.sin(o.yaw) * g.dz < 0.3) continue;
                 const ox = o.body.position.x - g.x;
                 const oz = o.body.position.z - g.z;
                 const along = ox * g.dx + oz * g.dz;
@@ -1764,7 +1766,9 @@ export class TrafficAndPoliceSystem {
   isSwingSpanOccupied() {
     for (const pool of [this.trafficPool, this.policePool]) {
       for (const u of pool) {
-        if (u.active && Math.hypot(u.body.position.x - SONG_HAN_PIVOT.x, u.body.position.z - SONG_HAN_PIVOT.z) < SWING_HALF_SPAN) return true;
+        // A vehicle still rolling up to the span end counts too: it may coast onto the deck
+        const reach = SWING_HALF_SPAN + (Math.abs(u.currentSpeed ?? 0) > 0.5 ? 8 : 0);
+        if (u.active && Math.hypot(u.body.position.x - SONG_HAN_PIVOT.x, u.body.position.z - SONG_HAN_PIVOT.z) < reach) return true;
       }
     }
     return false;
