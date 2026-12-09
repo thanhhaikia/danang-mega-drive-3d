@@ -1,3 +1,4 @@
+import { ditherFade } from '../render/ditherFade.js';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { assetUrl } from '../assetBase.js';
@@ -1160,7 +1161,7 @@ export class MergedMapBuilder {
     for (const chunk of this.chunks.values()) {
       const u = chunk.userData;
       if (high) {
-        chunk.visible = Math.hypot(u.cx - playerPos.x, u.cz - playerPos.z) <= 2200;
+        this._showChunk(chunk, Math.hypot(u.cx - playerPos.x, u.cz - playerPos.z) <= 2200);
         continue;
       }
       // Low profile: measured to the nearest edge of what the tile really holds, so a tile whose
@@ -1171,8 +1172,14 @@ export class MergedMapBuilder {
       }
       const dx = Math.max(u.box.min.x - playerPos.x, 0, playerPos.x - u.box.max.x);
       const dz = Math.max(u.box.min.z - playerPos.z, 0, playerPos.z - u.box.max.z);
-      chunk.visible = Math.hypot(dx, dz) <= 620;
+      this._showChunk(chunk, Math.hypot(dx, dz) <= 620);
     }
+  }
+
+  /** A tile coming into range is dithered in rather than switched on. */
+  _showChunk(chunk, visible) {
+    if (visible && chunk.userData.shown !== true) ditherFade.appear(chunk);
+    chunk.userData.shown = chunk.visible = visible;
   }
 
   update(dt, elapsed, playerPos) {

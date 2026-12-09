@@ -19,6 +19,9 @@ import { loadFerrariModel } from '../vehicle/multiSurfaceCar.js';
 export const SONG_HAN_SWING_S = 7; // seconds for the swing span to turn 90°
 
 // Dragon water jet: launch velocity (m/s), gravity (m/s²) and time in the air until it meets the deck
+const DRAGON_BODY_R = 1.85;
+// Underside of the dragon's body above the deck at its troughs: the height of the plinth it rests on
+const DRAGON_BODY_CLEARANCE = 0.75;
 export const WATER_JET_V0 = { x: 22, y: 12 };
 export const WATER_JET_G = 14;
 export const WATER_JET_FLIGHT_S = 2.4;
@@ -153,32 +156,59 @@ export class LandmarksAndDams {
       roughness: 0.25,
     });
 
+    // The body stands on the deck: every trough rests on a plinth in the median, and the last
+    // rise carries the neck up into the head instead of diving back to the road
     const pts = [];
-    const archWaves = 5;
-    for (let i = 0; i <= 80; i++) {
-      const t = i / 80;
-      const x = -275 + t * 630;
-      const zBase = 3.0 + t * -20.5;
-      const wy = yDeck + 3.5 + Math.abs(Math.sin(t * Math.PI * archWaves)) * 18.0;
-      const wz = zBase + Math.sin(t * Math.PI * archWaves) * 2.8;
+    const archWaves = 4.5;
+    const lastTrough = (archWaves - 0.5) / archWaves;
+    const headLift = 11.5;
+    // 90 steps put a point exactly on every trough (t = k / 4.5)
+    for (let i = 0; i <= 90; i++) {
+      const t = i / 90;
+      const neck = t > lastTrough;
+      const x = -275 + t * 633;
+      const zBase = 3.0 + t * -20.6;
+      const wave = Math.sin(t * Math.PI * archWaves);
+      // Rounded at the bottom, so the tube lies on the plinth rather than touching it at a cusp
+      const rise = Math.sqrt(wave * wave + 0.0144) - 0.12;
+      const wy = yDeck + DRAGON_BODY_CLEARANCE + DRAGON_BODY_R + (rise / 0.887) * (neck ? headLift - DRAGON_BODY_CLEARANCE - DRAGON_BODY_R : 18.0);
+      const wz = zBase + (neck ? 0 : wave * 2.8);
       pts.push(new THREE.Vector3(x, wy, wz));
     }
+    // Where the dragon meets the deck, for the grounding check
+    this.dragonStruts = [];
+    this.dragonPlinths = [];
+    const plinthMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.85 });
+    const bridgeYaw = Math.atan2(21.5, 660);
+    for (let k = 0; k <= archWaves - 0.5; k++) {
+      const t = k / archWaves;
+      const px = -275 + t * 633;
+      const pz = 3.0 + t * -20.6;
+      const plinth = new THREE.Mesh(new THREE.BoxGeometry(5, DRAGON_BODY_CLEARANCE + 0.1, 2), plinthMat);
+      plinth.position.set(px, yDeck + (DRAGON_BODY_CLEARANCE + 0.1) / 2, pz);
+      plinth.rotation.y = bridgeYaw;
+      this.dragonPlinths.push({ x: px, z: pz });
+      g.add(plinth);
+      this.map.addStaticBox(px, yDeck + DRAGON_BODY_CLEARANCE / 2, pz, 2.5, DRAGON_BODY_CLEARANCE / 2, 1, COLLISION_GROUPS.WALL, 0, bridgeYaw);
+    }
     const curve = new THREE.CatmullRomCurve3(pts);
-    const bodyTube = new THREE.Mesh(new THREE.TubeGeometry(curve, 140, 1.85, 10, false), this.dragonLedMat);
+    const bodyTube = new THREE.Mesh(new THREE.TubeGeometry(curve, 220, DRAGON_BODY_R, 10, false), this.dragonLedMat);
     bodyTube.castShadow = true;
     g.add(bodyTube);
 
     // Vertical arch hangers down to median
     for (let i = 4; i < pts.length - 4; i += 4) {
       const p = pts[i];
+      if (p.y - yDeck < 4) continue; // the body itself is on its plinth here
       const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.4, p.y - yDeck, 6), this.dragonLedMat);
       strut.position.set(p.x, (p.y + yDeck) * 0.5, p.z);
+      this.dragonStruts.push({ x: p.x, z: p.z, top: p.y });
       g.add(strut);
     }
 
     // Dragon Head on East End (x = +358, z = -17.6) facing East toward Võ Văn Kiệt & Biển Mỹ Khê
     const head = new THREE.Group();
-    head.position.set(358, yDeck + 11.5, -17.6);
+    head.position.set(358, yDeck + headLift, -17.6);
     const snout = new THREE.Mesh(new THREE.ConeGeometry(3.6, 10.5, 6), this.dragonLedMat);
     snout.rotation.z = -Math.PI / 2;
     snout.position.x = 3.8;
@@ -260,7 +290,7 @@ export class LandmarksAndDams {
     const tailPts = [];
     for (let i = 0; i <= 12; i++) {
       const t = i / 12;
-      tailPts.push(new THREE.Vector3(-275 - t * 17, yDeck + 3.5 + Math.sin(t * Math.PI * 0.85) * 8.5, 3.0 + Math.sin(t * Math.PI) * 1.6));
+      tailPts.push(new THREE.Vector3(-275 - t * 17, yDeck + DRAGON_BODY_CLEARANCE + DRAGON_BODY_R + Math.sin(t * Math.PI * 0.85) * 8.5, 3.0 + Math.sin(t * Math.PI) * 1.6));
     }
     const tailCurve = new THREE.CatmullRomCurve3(tailPts);
     const tailGeo = new THREE.TubeGeometry(tailCurve, 24, 1.85, 10, false);
@@ -537,6 +567,10 @@ export class LandmarksAndDams {
       const mesh = new THREE.Mesh(armGeo, armMat);
       this.scene.add(mesh);
       this.dynamicProps.push({ body, mesh });
+      // The arm rests on a post at its outer end
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.3, 1.1, 0.3), armMat);
+      post.position.set(TOLL_BOOTH_POS.x, 0.55, TOLL_BOOTH_POS.z + dz + Math.sign(dz) * 3.6);
+      g.add(post);
 
       body.addEventListener('collide', (e) => {
         if (!this.tollBroken && e.body && e.body.mass > 800) {

@@ -491,7 +491,7 @@ export class RealRowHouses {
     if (rand() < 0.6) {
       const kx = ax + tx * w * 0.65 + ox * d * 0.3;
       const kz = az + tz * w * 0.65 + oz * d * 0.3;
-      this._box(plain, kx, kz, tx, tz, ox, oz, 1.0, 1.5, h + 0.5, h + 1.5, [0.78, 0.8, 0.82]);
+      this._box(plain, kx, kz, tx, tz, ox, oz, 1.0, 1.5, h, h + 1.0, [0.78, 0.8, 0.82]);
     }
   }
 

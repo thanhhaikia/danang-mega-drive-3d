@@ -13,6 +13,7 @@ import { TrafficAndPoliceSystem } from './ai/trafficAndPolice.js';
 import { WebAudioSynth } from './audio/webAudioSynth.js';
 import { GpsMapAndTouchHUD } from './ui/gpsMapAndTouchHUD.js';
 import { QaOverlay } from './qa/qaOverlay.js';
+import { ditherFade } from './render/ditherFade.js';
 
 const canvas = document.getElementById('game-canvas');
 const renderer = new THREE.WebGLRenderer({
@@ -448,6 +449,7 @@ function renderFrame(now) {
   playerCar.updateCamera(camera, rawDt);
   hud.update(rawDt, lastHudState);
   qa.update(frameDt, lastStepMs, slices * 2, lastCpuMs);
+  ditherFade.update(rawDt);
   postFx.render(rawDt);
   lastCpuMs = performance.now() - cpuStart;
 }
@@ -458,6 +460,7 @@ requestAnimationFrame(animate);
 // Test hooks, in dev and in the static build:
 //   ?spawn=x,z,yawDeg  ?cam=0..2  ?clean (no HUD)  ?qa (F3 overlay open)  ?low (low graphics)
 window.__game = {
+  ditherFade,
   THREE, renderer, scene, camera, world, playerCar, trafficSystem, mapBuilder, streetscape, landmarks, hud, hdriEnv, postFx, qa,
   simulate,
   /** Runs one full frame (simulation + render) `dt` seconds after the previous one; for headless profiling. */
@@ -472,6 +475,10 @@ window.__game = {
   frame: (dt = 1 / 30) => renderFrame(lastTime + dt * 1000),
   paused: false,
   /** Headless physics smoke test (see scripts/physics-smoke.mjs). Rendering is paused while it runs. */
+  async runGroundingAudit(options) {
+    const { runGroundingAudit } = await import('./qa/groundingAudit.js');
+    return runGroundingAudit(this, options);
+  },
   async runPhysicsSmoke(options) {
     const { runPhysicsSmoke } = await import('./qa/physicsSmoke.js');
     this.paused = true;

@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.6.0 – PR #5 (phụ lục 12)
+
+- Pop-in: ô bản đồ và ô cây vừa vào tầm nhìn hiện dần trong 0,3 giây bằng dither trong shader (`src/render/ditherFade.js`), không bật trong suốt nên không thêm draw call sắp xếp.
+- Cầu Rồng: thân rồng hạ theo `BRIDGE_DECK_Y`; mỗi đáy sóng tựa lên một bệ đặt trên mặt cầu, 17 thanh chống chạm mặt cầu. Tuyến xe AI trên cầu chạy theo đúng tim cầu để không chạm bệ.
+- Grounding audit: `window.__game.runGroundingAudit()` tách mọi mesh tĩnh thành từng khối liền, đo khe hở đáy so với mặt đất hoặc vật đỡ bên dưới (ngưỡng 0,03 m). Đã hạ bồn nước mái, áp biển hiệu vào mặt tiền, thêm chân cho giá biển QL1A và cần barrier sân bay, bỏ một vạch sang đường nằm ngoài mặt đường.
+- Người đi bộ không còn spawn vào trong vật cản (lỗi lẻ tẻ của test headless).
+
 ## v0.6.0 – PR #5 (hotfix lô cuối)
 
 - CSGT: xe CSGT phanh 6 m/s² để dừng cách tâm xe đứng yên 8 m; với xe đang chạy, tốc độ áp sát không quá 4 m/s. Khi xe CSGT tỳ vào xe người chơi chỉ trừ độ bền một lần, lần kế tiếp phải sau khi rời nhau 1,5 giây.

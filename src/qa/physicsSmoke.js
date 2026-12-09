@@ -59,7 +59,10 @@ export async function runPhysicsSmoke(game, { onLog = () => {}, only = null } = 
     if (ped.parked) return;
     totals.pedSpawns++;
     const p = ped.root.position;
-    if (col.wallHit(p.x, p.z, 0.25)) totals.pedSpawnInObstacle++;
+    if (col.wallHit(p.x, p.z, 0.25)) {
+      totals.pedSpawnInObstacle++;
+      say(`pedestrian spawned inside an obstacle at ${p.x.toFixed(1)}, ${p.z.toFixed(1)}`);
+    }
     const clash = streetscape.pedestrians.some(
       (o) => o !== ped && !o.parked && Math.hypot(o.root.position.x - p.x, o.root.position.z - p.z) < 1.0
     );

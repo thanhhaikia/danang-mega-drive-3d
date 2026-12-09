@@ -1,3 +1,4 @@
+import { ditherFade } from '../render/ditherFade.js';
 import { inRestStop } from './parkingLots.js';
 import * as THREE from 'three';
 import { RealStreetFurniture } from './realStreetFurniture.js';
@@ -809,6 +810,11 @@ export class VietnamStreetscape {
     );
     ttSign.position.set(-8, 3.2, -8.3);
     ttGroup.add(ttSign);
+    for (const lx of [-11.6, -4.4]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.12, 2.15, 0.12), plasterGray);
+      leg.position.set(lx, 1.075, -8.3);
+      ttGroup.add(leg);
+    }
     this.group.add(ttGroup);
     this.map.addStaticBox(-1285, 3.8, 1878, 12, 3.8, 5, COLLISION_GROUPS.WALL);
 
@@ -851,7 +857,7 @@ export class VietnamStreetscape {
       } else {
         const tank = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.65, 1.8, 10), metalTankMat);
         tank.rotation.z = Math.PI / 2;
-        tank.position.set(hx + 1.2, hh + 0.9, hz + 1.5);
+        tank.position.set(hx + 1.2, hh + 0.61, hz + 1.5);
         this.group.add(tank);
       }
 
@@ -863,7 +869,7 @@ export class VietnamStreetscape {
             side: THREE.DoubleSide,
           })
         );
-        sign.position.set(hx, 3.2, hz - hd * 0.5 - 0.2);
+        sign.position.set(hx, 3.2, hz - hd * 0.5 - 0.025);
         this.group.add(sign);
       }
     }
@@ -999,7 +1005,6 @@ export class VietnamStreetscape {
       { x: -376, z: 9, widthZ: 24, yaw: 0 },
       { x: 454, z: -20, widthZ: 24, yaw: 0 },
       { x: -338, z: -1190, widthZ: 20, yaw: 0.12 },
-      { x: 1856, z: -92, widthZ: 22, yaw: 0 },
     ];
 
     for (const cw of crosswalks) {
@@ -1292,7 +1297,7 @@ export class VietnamStreetscape {
         (other) =>
           other !== ped && !other.parked && Math.hypot(other.root.position.x - x, other.root.position.z - z) < 2.2
       );
-      if (crowded) continue;
+      if (crowded || col.wallHit(x, z, 0.25)) continue;
       ped.x0 = path.x0;
       ped.z0 = path.z0;
       ped.x1 = path.x1;
@@ -1408,7 +1413,9 @@ export class VietnamStreetscape {
     if (playerPos) {
       for (const cell of this.treeCells) {
         const d = Math.hypot(cell.userData.cx - playerPos.x, cell.userData.cz - playerPos.z);
-        cell.visible = d < (cell.userData.range || 750);
+        const show = d < (cell.userData.range || 750);
+        if (show && cell.userData.shown !== true) ditherFade.appear(cell);
+        cell.userData.shown = cell.visible = show;
         const lods = cell.userData.lodGeometries;
         if (lods && cell.visible) cell.geometry = lods[d < cell.userData.lodDist ? 0 : 1];
       }

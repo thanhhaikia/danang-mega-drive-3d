@@ -33,18 +33,21 @@ const GATE_BRAKE_M = 16; // AI starts braking for a stop line this far out
 const SWING_HALF_SPAN = 41; // Cầu Sông Hàn swing span, measured from its pivot
 const SWING_WAIT_OUTER = 78; // vehicles heading for the span hold inside this radius
 
+// The Cầu Rồng legs run on the deck's own centreline, (-365, 6.2) to (435, -20.3): the dragon's
+// plinths stand in the median between the two directions.
 // Real Đà Nẵng GPS traffic loops + QL1A Núi Thành two-way highway corridor
 const TRAFFIC_LOOPS = [
   // 0: Cầu Rồng <-> Trần Hưng Đạo <-> Cầu Sông Hàn <-> Bạch Đằng
   [
-    [-365, 8],
-    [435, -18],
+    [-365, 6.2],
+    [435, -20.3],
     [265, -1264],
     [-325, -1188],
   ],
   // 1: Cầu Rồng <-> Võ Văn Kiệt <-> Võ Nguyên Giáp (Mỹ Khê) <-> Phạm Văn Đồng <-> Cầu Sông Hàn <-> Bạch Đằng
   [
-    [-365, 10],
+    [-365, 6.2],
+    [435, -20.3],
     [1860, -88],
     [1835, -1030],
     [262, -1266],
@@ -56,8 +59,8 @@ const TRAFFIC_LOOPS = [
     [665, 1136],
     [2210, 960],
     [1865, -88],
-    [435, -18],
-    [-365, 8],
+    [435, -20.3],
+    [-365, 6.2],
     [-465, 680],
   ],
   // 3: Trục Nguyễn Văn Linh (Sân bay <-> Cầu Rồng <-> Hải Châu)
