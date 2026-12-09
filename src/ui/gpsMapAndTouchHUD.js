@@ -43,6 +43,7 @@ export class GpsMapAndTouchHUD {
     this.helpVisible = !isTouchCapable;
     this.gpsModalOpen = false;
     this.carModalOpen = false;
+    this.helpModalOpen = false;
     this.selectedBrandId = 'bmw';
     this.bannerTimer = 0;
 
@@ -63,6 +64,7 @@ export class GpsMapAndTouchHUD {
         font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
         z-index: 10;
       }
+      .hud-root.modal-open { z-index: 10001; } /* above the F3 QA panel while a dialog is up */
       .hud-interactive { pointer-events: auto; }
       .hud-panel {
         background: rgba(8, 13, 26, 0.78);
@@ -304,6 +306,31 @@ export class GpsMapAndTouchHUD {
         color: #6ee7b7; border-radius: 7px; padding: 5px 8px; font-size: 11px; font-weight: 700; cursor: pointer;
       }
 
+      .help-dialog {
+        width: min(620px, 94vw);
+        max-height: 86vh;
+        overflow: auto;
+        background: rgba(10, 16, 32, 0.97);
+        border: 1px solid rgba(56, 189, 248, 0.5);
+        border-radius: 16px;
+        padding: 18px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        color: #cbd5e1;
+        font-size: 13px;
+        box-shadow: 0 20px 60px rgba(0, 0, 0, 0.75);
+      }
+      .help-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px 18px; line-height: 1.6; }
+      .help-grid kbd {
+        background: rgba(51, 65, 85, 0.88);
+        padding: 1px 6px;
+        border-radius: 4px;
+        color: #f8fafc;
+        font-weight: 700;
+        font-size: 12px;
+      }
+      @media (max-width: 520px) { .help-grid { grid-template-columns: 1fr; } }
       .car-dialog {
         width: min(860px, 95vw);
         max-height: 88vh;
@@ -489,6 +516,25 @@ export class GpsMapAndTouchHUD {
         </div>
       </div>
 
+      <div id="help-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="help-title">
+        <div class="help-dialog">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:12px;">
+            <div id="help-title" style="font-size:17px; font-weight:900; color:#67e8f9;">HƯỚNG DẪN ĐIỀU KHIỂN</div>
+            <button id="btn-close-help" class="hud-btn">Đóng (Esc)</button>
+          </div>
+          <div class="help-grid">
+            <div><kbd>W</kbd> <kbd>↑</kbd> Ga</div><div><kbd>S</kbd> <kbd>↓</kbd> Phanh / lùi</div>
+            <div><kbd>A</kbd> <kbd>D</kbd> Đánh lái</div><div><kbd>Space</kbd> Phanh tay / drift</div>
+            <div><kbd>Shift</kbd> Nitro</div><div><kbd>R</kbd> Đưa xe về đường gần nhất</div>
+            <div><kbd>V</kbd> Chọn ô tô / xe máy</div><div><kbd>P</kbd> Đổi màu sơn</div>
+            <div><kbd>M</kbd> Bản đồ GPS, bấm để dịch chuyển</div><div><kbd>C</kbd> Đổi góc camera</div>
+            <div><kbd>B</kbd> Quay Cầu Sông Hàn</div><div><kbd>F</kbd> Cầu Rồng phun lửa</div>
+            <div><kbd>G</kbd> Cầu Rồng phun nước</div><div><kbd>F3</kbd> Bảng QA (FPS, draw calls)</div>
+            <div><kbd>H</kbd> <kbd>?</kbd> Mở / đóng hướng dẫn</div><div><kbd>Esc</kbd> Đóng cửa sổ</div>
+          </div>
+        </div>
+      </div>
+
       <div id="car-modal" class="modal-backdrop">
         <div class="car-dialog">
           <div style="display:flex; justify-content:space-between; align-items:center;">
@@ -557,6 +603,8 @@ export class GpsMapAndTouchHUD {
       btnClearGps: this.root.querySelector('#btn-clear-gps'),
       btnCloseGps: this.root.querySelector('#btn-close-gps'),
       carModal: this.root.querySelector('#car-modal'),
+      helpModal: this.root.querySelector('#help-modal'),
+      btnCloseHelp: this.root.querySelector('#btn-close-help'),
       btnCloseCar: this.root.querySelector('#btn-close-car'),
       touchControls: this.root.querySelector('#touch-controls'),
     };
@@ -654,9 +702,10 @@ export class GpsMapAndTouchHUD {
     this.els.btnDam.addEventListener('click', () => this.cb.onToggleSpillway?.());
     this.els.btnReset.addEventListener('click', () => this.cb.onResetCar?.());
     this.els.btnTouchToggle.addEventListener('click', () => this.setTouchVisible(!this.touchVisible));
-    this.els.btnHelp.addEventListener('click', () => {
-      this.helpVisible = !this.helpVisible;
-      this.els.helpCard.style.display = this.helpVisible ? 'block' : 'none';
+    this.els.btnHelp.addEventListener('click', () => this.toggleHelpModal());
+    this.els.btnCloseHelp.addEventListener('click', () => this.toggleHelpModal(false));
+    this.els.helpModal.addEventListener('click', (e) => {
+      if (e.target === this.els.helpModal) this.toggleHelpModal(false);
     });
 
     this.root.querySelectorAll('[data-gps-region]').forEach((btn) => {
@@ -682,18 +731,36 @@ export class GpsMapAndTouchHUD {
     });
   }
 
+  toggleHelpModal(forceState = null) {
+    if (this.gpsModalOpen) this.toggleGpsModal(false);
+    if (this.carModalOpen) this.toggleCarModal(false);
+    this.helpModalOpen = forceState !== null ? forceState : !this.helpModalOpen;
+    this.els.helpModal.classList.toggle('open', this.helpModalOpen);
+    if (this.helpModalOpen) this.keys.clear();
+    this._syncModalLayer();
+    return this.helpModalOpen;
+  }
+
+  _syncModalLayer() {
+    this.root.classList.toggle('modal-open', this.helpModalOpen || this.gpsModalOpen || this.carModalOpen);
+  }
+
   toggleGpsModal(forceState = null) {
+    if (this.helpModalOpen) this.toggleHelpModal(false);
     if (this.carModalOpen) this.toggleCarModal(false);
     this.gpsModalOpen = forceState !== null ? forceState : !this.gpsModalOpen;
     this.els.gpsModal.classList.toggle('open', this.gpsModalOpen);
+    this._syncModalLayer();
     if (this.gpsModalOpen) this.keys.clear();
     return this.gpsModalOpen;
   }
 
   toggleCarModal(forceState = null) {
+    if (this.helpModalOpen) this.toggleHelpModal(false);
     if (this.gpsModalOpen) this.toggleGpsModal(false);
     this.carModalOpen = forceState !== null ? forceState : !this.carModalOpen;
     this.els.carModal.classList.toggle('open', this.carModalOpen);
+    this._syncModalLayer();
     if (this.carModalOpen) this.keys.clear();
     return this.carModalOpen;
   }
@@ -729,6 +796,7 @@ export class GpsMapAndTouchHUD {
         if (code === 'Escape') {
           if (this.gpsModalOpen) this.toggleGpsModal(false);
           if (this.carModalOpen) this.toggleCarModal(false);
+          if (this.helpModalOpen) this.toggleHelpModal(false);
         }
         if (code === 'KeyC') this.cb.onCycleCamera?.();
         if (code === 'KeyP') this.cb.onCyclePaint?.();
@@ -736,12 +804,9 @@ export class GpsMapAndTouchHUD {
         if (code === 'KeyF') this.cb.onTriggerFire?.();
         if (code === 'KeyG') this.cb.onToggleSpillway?.();
         if (code === 'KeyR') this.cb.onResetCar?.();
-        if (code === 'KeyH') {
-          this.helpVisible = !this.helpVisible;
-          this.els.helpCard.style.display = this.helpVisible ? 'block' : 'none';
-        }
+        if (code === 'KeyH') this.toggleHelpModal();
       }
-      if (!this.gpsModalOpen && !this.carModalOpen) this.keys.add(code);
+      if (!this.gpsModalOpen && !this.carModalOpen && !this.helpModalOpen) this.keys.add(code);
     });
 
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
@@ -799,7 +864,7 @@ export class GpsMapAndTouchHUD {
   }
 
   getInput() {
-    if (this.gpsModalOpen || this.carModalOpen) {
+    if (this.gpsModalOpen || this.carModalOpen || this.helpModalOpen) {
       return { throttle: 0, steer: 0, handbrake: true, nitro: false };
     }
     let throttle = 0;
