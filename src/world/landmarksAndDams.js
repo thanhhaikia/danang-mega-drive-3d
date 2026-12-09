@@ -670,7 +670,7 @@ export class LandmarksAndDams {
         // A drop owed from earlier in this frame starts that far along the curve
         sp.life = WATER_JET_FLIGHT_S - this.waterEmit / rate;
         // Drops ride the same parabola as the jet; `vel` is how fast each one drifts off its axis
-        sp.vel.set((Math.random() - 0.5) * 0.8, (Math.random() - 0.5) * 0.8, (Math.random() - 0.5) * 0.8);
+        sp.vel.set((Math.random() - 0.5) * 0.5, (Math.random() - 0.5) * 0.5, (Math.random() - 0.5) * 0.5);
       }
       this.waterJet.visible = true;
       this.spillwayMistMesh.visible = true;
