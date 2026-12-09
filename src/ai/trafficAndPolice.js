@@ -94,6 +94,7 @@ const TRAFFIC_LOOPS = [
 export const SPAWN_CLEAR_RADIUS = 4;
 const CSGT_STOP_GAP = 8;
 const CSGT_BRAKE = 6; // m/s²
+const CSGT_QUEUE_GAP = 7; // between two cruisers, centre to centre
 const CSGT_PIT_CLOSING = 4; // m/s
 const CSGT_STANDING_SPEED = 1.5; // m/s
 const HW_LEFT_LANE = -3.2;
@@ -2312,7 +2313,17 @@ export class TrafficAndPoliceSystem {
         // Only the speed at which the car moves away from the cruiser raises the allowance: a car
         // coming at the cruiser must not make it charge
         const away = distToPlayer > 0.1 ? Math.max(0, (pVel.x * (pPos.x - p.body.position.x) + pVel.z * (pPos.z - p.body.position.z)) / distToPlayer) : 0;
-        const cap = standing ? closing : away + CSGT_PIT_CLOSING + closing;
+        let cap = standing ? closing : away + CSGT_PIT_CLOSING + closing;
+        // Cruisers queue behind the one in front instead of bumping it into the car they follow
+        for (const q of this.policePool) {
+          if (q === p || !q.active) continue;
+          const qx = q.body.position.x - p.body.position.x;
+          const qz = q.body.position.z - p.body.position.z;
+          const dq = Math.hypot(qx, qz);
+          if (dq > 30 || qx * Math.cos(p.yaw) - qz * Math.sin(p.yaw) <= 0) continue;
+          if (Math.hypot(pPos.x - q.body.position.x, pPos.z - q.body.position.z) >= distToPlayer) continue;
+          cap = Math.min(cap, Math.max(0, q.currentSpeed) + Math.sqrt(2 * CSGT_BRAKE * Math.max(0, dq - CSGT_QUEUE_GAP)));
+        }
         chaseSpeed = Math.min(chaseSpeed, cap);
         p.currentSpeed = Math.min(p.currentSpeed, cap);
         if (held) p.currentSpeed *= Math.max(0, 1 - dt * 12);
